@@ -1,0 +1,45 @@
+contract_id,contract_name,scenario_id,scenario,pool_id,address,source_file,reference_property_count
+C17,CCollateralCapErc20 behind CreamFi2_1 delegator (exploit-time implementation),1,Known DeFi Exploits (high history),P1-T07,0x44fbebd2f576670a6c33f6fc0b00aa8c5753b322,rq5_bench/C17/CCollateralCapErc20Delegate.sol,28
+C18,IndexPool (IndexFi),1,Known DeFi Exploits (high history),P1-T14,0x5bd628141c62a901e0a83e630ce5fafa95bbdee4,rq5_bench/C18/IndexPool.sol,18
+C20,RewardsHypervisor (VisorFi),1,Known DeFi Exploits (high history),P1-T11,0xc9f27a50f82571c1c8423a42970613b8dbda14ef,rq5_bench/C20/RewardsHypervisor.sol,9
+C23,StakingRewards (Uniswap ETH/DAI),2,High-history DeFi Protocols,P2-06,0xa1484C3aa22a66C62b77E0AE78E15258bd0cB711,rq5_bench/C23/StakingRewards.sol,12
+C24,MasterChef (SushiSwap),2,High-history DeFi Protocols,P2-07,0xc2EDaD668740f1aA35E4D8f227fB8E17dcA888Cd,rq5_bench/C24/MasterChef.sol,13
+C26,sfrxETH (Frax),2,High-history DeFi Protocols,P2-09,0xac3E018457B222d93114458476f3E3416Abbe38F,rq5_bench/C26/sfrxETH.sol,14
+C28,Pool (Aave V3 implementation),3,Standard Lending/Borrowing Protocols,P3-05,0xf1cd4193bbc1ad4a23e833170f49d60f3d35a621,rq5_bench/C28/Pool.sol,18
+C30,CErc20Delegate behind cWBTC2 delegator (Compound v2),3,Standard Lending/Borrowing Protocols,P3-06,0xccF4429DB6322D5C611ee964527D42E5d685DD6a,rq5_bench/C30/CErc20Delegate.sol,23
+C32,TroveManager (Liquity v1),3,Standard Lending/Borrowing Protocols,P3-07,0xA39739EF8b0231DbFA0DcdA07d7e29faAbCf4bb2,rq5_bench/C32/TroveManager.sol,16
+C34,UniswapV3Pool (USDC/WETH 0.05%),4,Classic AMM/DEX Contracts,P4-06,0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640,rq5_bench/C34/UniswapV3Pool.sol,17
+C36,SwapFlashLoan behind Saddle USD pool v2,4,Classic AMM/DEX Contracts,P4-10,0xaCb83E0633d6605c5001e2Ab59EF3C745547C8C7,rq5_bench/C36/SwapFlashLoan.sol,16
+C38,BPool (Balancer V1 BAL/WETH 80/20),4,Classic AMM/DEX Contracts,P4-09,0x59A19D8c652FA0284f44113D0ff9aBa70bd46fB4,rq5_bench/C38/BPool.sol,19
+C39,SwapRouter02 (Uniswap),5,Oracle-Based Price Feeds with Slippage Limits,P5-12,0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45,rq5_bench/C39/SwapRouter02.sol,12
+C40,GPv2Settlement (CoW Protocol),5,Oracle-Based Price Feeds with Slippage Limits,P5-13,0x9008D19f58AAbD9eD0D60971565AA8510560ab41,rq5_bench/C40/GPv2Settlement.sol,13
+C41,PriceFeed (Liquity v1),5,Oracle-Based Price Feeds with Slippage Limits,P5-04,0x4c517D4e2C851CA76d7eC94B805269Df0f2201De,rq5_bench/C41/PriceFeed.sol,10
+C45,Azuki,6,Gas-Limited Functions with Predictable Usage,P6-01,0xed5af388653567af2f388e6224dc7c4b3241c544,rq5_bench/C45/Azuki.sol,13
+C47,SablierV2LockupTranched,6,Gas-Limited Functions with Predictable Usage,P6-12,0xf86B359035208e4529686A1825F2D5BeE38c28A8,rq5_bench/C47/SablierV2LockupTranched.sol,22
+C48,WithdrawalQueueERC721 behind Lido proxy,6,Gas-Limited Functions with Predictable Usage,P6-06,0x889edC2eDab5f40e902b864aD4d7AdE8E412F9B1,rq5_bench/C48/WithdrawalQueueERC721.sol,12
+C01,SovereignCoin,7,Newly Deployed Contracts (no history),SL-9,0xc02b71b3e60aef49c72c45c6f0fd5abcee344f53,rq5_bench/C01/SovereignCoin.sol,12
+C03,EthStake,7,Newly Deployed Contracts (no history),SL-32,0x7259540d431db5e51e1e22253fd9f5738ddeb64c,rq5_bench/C03/EthStake.sol,14
+C04,ClaimNote,7,Newly Deployed Contracts (no history),SL-59,0xe40c73a4920f8a4f1a628ee06960edfb5bf2ebeb,rq5_bench/C04/ClaimNote.sol,15
+C50,IMDPumpRevenueSplitter,8,Custom Payment Splitting Logic,SL-316,0xb1162de10ba99c471baeb36fb8c58421b8b2e28b,rq5_bench/C50/IMDPumpRevenueSplitter.sol,14
+C51,SplitMain (Sona),8,Custom Payment Splitting Logic,P8-03,0x6a6553e4d4732cbb10e33069480a8f24ad678cce,rq5_bench/C51/SplitMain.sol,13
+C52,RoyaltySplitter,8,Custom Payment Splitting Logic,SL-97,0x95ecb805baff59ef81bbb5a5e27b0736a3bddc9d,rq5_bench/C52/RoyaltySplitter.sol,13
+C55,PYUSD (PaxosTokenV2) behind proxy,9,Complex Access Control (dynamic roles),P9-08,0x6c3ea9036406852006290770BEdFcAbA0e23A0e8,rq5_bench/C55/PYUSD.sol,15
+C58,Safe v1.4.1 singleton,9,Complex Access Control (dynamic roles),P9-01,0x41675C099F32341bf84BFc5382aF534df5C7461a,rq5_bench/C58/Safe.sol,13
+C59,ENSRegistryWithFallback,9,Complex Access Control (dynamic roles),P9-11,0x00000000000C2E074eC69A0dFb2997BA6C7d2e1e,rq5_bench/C59/ENSRegistryWithFallback.sol,8
+C12,FraxlendPair (seeded mutant of P3-03),10,Off-by-One Errors in Loops,P3-03,0x66bf36dba79d4606039f04b32946a260bcd3ff52,rq5_bench/C12/FraxlendPair.sol,18
+C13,AkuAuction (seeded mutant of P1-01),10,Off-by-One Errors in Loops,P1-01,0xf42c318dbfbaab0eee040279c6a2588fa01a961d,rq5_bench/C13/AkuAuction.sol,13
+C15,MetaMorpho (seeded mutant of P2-10),10,Off-by-One Errors in Loops,P2-10,0xBEEF01735c132Ada46AA9aA4c54623cAA92A64CB,rq5_bench/C15/MetaMorpho.sol,16
+C06,StockTreasury,11,Private/Enterprise Contracts (low usage),SL-17,0x271a35454cc6c7efcafca95571e9f5c699e18aa2,rq5_bench/C06/StockTreasury.sol,10
+C07,MultiSigWallet,11,Private/Enterprise Contracts (low usage),SL-44,0x481177ee25aa6441e796a97f77d7edcc7896e79e,rq5_bench/C07/MultiSigWallet.sol,12
+C09,ProtocolConfigRegistry,11,Private/Enterprise Contracts (low usage),SL-138,0x15d713b8810fbe8d45aa4be433f65b6eaf145ade,rq5_bench/C09/ProtocolConfigRegistry.sol,10
+C60,BoredAndDangerous,12,Novel Minting or Role Assignment Patterns,P12-01,0xba627f3d081cc97ac0edc40591eda7053ac63532,rq5_bench/C60/BoredAndDangerous.sol,14
+C61,RuffionReborn,12,Novel Minting or Role Assignment Patterns,P12-05,0x5c1a70211073ba137157d3832a489704d364ba6d,rq5_bench/C61/RuffionReborn.sol,12
+C63,Bueno721Drop behind clone,12,Novel Minting or Role Assignment Patterns,P12-06,0xe470157f9d54fab676c9b6a400ebd8bedafe5bab,rq5_bench/C63/Bueno721Drop.sol,11
+C65,SablierV2LockupLinear (v2.0),13,Custom Business Logic with Sum Constraints,P13-01,0xB10daee1FCF62243aE27776D7a92D39dC8740f95,rq5_bench/C65/SablierV2LockupLinear.sol,20
+C66,SablierV2LockupDynamic (v2.1),13,Custom Business Logic with Sum Constraints,P13-06,0x7CC7e125d83A581ff438608490Cc0f7bDff79127,rq5_bench/C66/SablierV2LockupDynamic.sol,22
+C68,TokenVestingPlans (Hedgey),13,Custom Business Logic with Sum Constraints,P13-07,0x2CDE9919e81b20B4B33DD562a48a84b54C48F00C,rq5_bench/C68/TokenVestingPlans.sol,15
+C71,PublicAllocator (Morpho),14,Unseen or Novel Solidity Patterns,P14-05,0xfd32fA2ca22c76dD6E550706Ad913FC6CE91c75D,rq5_bench/C71/PublicAllocator.sol,10
+C73,Permit2 (Uniswap),14,Unseen or Novel Solidity Patterns,P14-04,0x000000000022D473030F116dDEE9F6B43aC78BA3,rq5_bench/C73/Permit2.sol,10
+C74,NoteVault,14,Unseen or Novel Solidity Patterns,SL-284,0xb06382686850386ff6d5cee18f7a3bdfdacafd09,rq5_bench/C74/NoteVault.sol,15
+C75,Disperse,15,Contracts with Complex Loop Structures,P15-02,0xD152f549545093347A162Dce210e7293f1452150,rq5_bench/C75/Disperse.sol,8
+C78,ClaimTopicsRegistry behind proxy,15,Contracts with Complex Loop Structures,SL-182,0x0f3e8293932b78fde45711ea6b902226e7ae4512,rq5_bench/C78/ClaimTopicsRegistry.sol,9
