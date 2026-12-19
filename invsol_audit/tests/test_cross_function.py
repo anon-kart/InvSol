@@ -9,15 +9,18 @@ from invsol_audit.encode import build_function_condition, build_function_model
 IR = {
     "contract": {
         "name": "Bank",
+        "modifier_effects": {},
         "functions": [
             {
                 "name": "deposit",
+                "visibility": "external",
                 "mutability": "payable",
                 "writes": ["total"],
                 "storage_writes": [{"var": "total", "key": None, "kind": "assign"}],
             },
             {
                 "name": "enrol",
+                "visibility": "external",
                 "mutability": "nonpayable",
                 "writes": [],
                 "storage_writes": [],
@@ -25,6 +28,7 @@ IR = {
             },
             {
                 "name": "peek",
+                "visibility": "external",
                 "mutability": "view",
                 "writes": [],
                 "storage_writes": [],
@@ -175,3 +179,80 @@ class TestFrameReasoning:
         )
         condition = build_function_condition(model, "cap >= 0")
         assert "cap__after" not in condition.smt
+
+
+class TestMayWrite:
+    def ir(self, functions, modifiers=None):
+        return {"contract": {"functions": functions, "modifier_effects": modifiers or {}}}
+
+    def test_writes_reached_through_an_internal_call_count(self):
+        from invsol_audit.auditor import may_write
+
+        ir = self.ir([
+            {"name": "transfer", "visibility": "public", "internal_calls": ["_transfer"]},
+            {"name": "_transfer", "visibility": "internal", "writes": ["balances"]},
+        ])
+        assert may_write(ir)["transfer"] == {"balances"}
+
+    def test_overridden_base_reached_through_super_counts(self):
+        from invsol_audit.auditor import may_write
+
+        ir = self.ir([
+            {"name": "_transfer", "contract": "Token", "internal_calls": ["_transfer"], "writes": []},
+            {"name": "_transfer", "contract": "ERC20", "overridden": True, "writes": ["balances"]},
+            {"name": "transfer", "visibility": "public", "internal_calls": ["_transfer"]},
+        ])
+        assert may_write(ir)["transfer"] == {"balances"}
+
+    def test_modifier_writes_count(self):
+        from invsol_audit.auditor import may_write
+
+        ir = self.ir(
+            [{"name": "claim", "visibility": "external", "modifiers": ["updateReward"]}],
+            {"updateReward": {"writes": ["rewards"], "calls": [], "external": False}},
+        )
+        assert may_write(ir)["claim"] == {"rewards"}
+
+    def test_an_external_call_or_unknown_modifier_may_change_anything(self):
+        from invsol_audit.auditor import may_write
+
+        ir = self.ir([
+            {"name": "pay", "visibility": "external", "external_calls": ["transfer"]},
+            {"name": "gated", "visibility": "external", "modifiers": ["mystery"]},
+        ])
+        writes = may_write(ir)
+        assert writes["pay"] is None
+        assert writes["gated"] is None
+
+    def test_a_write_through_a_callee_blocks_the_frame_condition(self):
+        from invsol_audit.auditor import audit_function_postconditions
+
+        ir = self.ir([
+            {"name": "transfer", "visibility": "public", "internal_calls": ["_transfer"]},
+            {"name": "_transfer", "visibility": "internal", "writes": ["balances"]},
+        ])
+        verdicts = audit_function_postconditions(ir, {"transfer": ["supply == old(supply)", "balances == old(balances)"]})
+        assert [v.status for v in verdicts] == ["verified", "unknown"]
+
+
+class TestUnderscoreNames:
+    def test_a_leading_underscore_name_counts_as_written(self):
+        from invsol_audit.encode import _mentions_written_state
+
+        assert _mentions_written_state("_buyCount", {"_buyCount"})
+        assert _mentions_written_state("old__buyCount", {"_buyCount"})
+        assert _mentions_written_state("_balances_at_to", {"_balances"})
+        assert not _mentions_written_state("_finalBuyTax", {"_buyCount"})
+
+    def test_writing_everything_blocks_an_underscore_invariant(self):
+        from invsol_audit.auditor import audit_contract_invariants
+
+        ir = {
+            "contract": {
+                "modifier_effects": {},
+                "state": {"variables": [{"name": "_buyCount", "type": "uint256"}, {"name": "_finalBuyTax", "type": "uint256"}]},
+                "functions": [{"name": "transfer", "visibility": "public", "external_calls": ["swap"]}],
+            }
+        }
+        verdicts = audit_contract_invariants(ir, ["_buyCount == _finalBuyTax"])
+        assert [v.status for v in verdicts] == ["unknown"]

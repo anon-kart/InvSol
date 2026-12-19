@@ -1,10 +1,17 @@
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 from .errors import SolcNotFound, SolcRunError
+
+
+def evm_version_args() -> list[str]:
+    """The EVM version the contract was deployed for, when the run names one."""
+    version = os.environ.get("INVSOL_EVM_VERSION")
+    return ["--evm-version", version] if version else []
 
 
 def find_solc(explicit_path: Optional[str] = None) -> str:
@@ -29,15 +36,16 @@ def run_solc(args: list[str], *, input_data: Optional[str] = None, solc_path: Op
     Raises SolcRunError on failure.
     """
     solc = find_solc(solc_path)
-    try:
-        out = subprocess.check_output(
-            [solc] + args,
-            input=(input_data.encode() if input_data is not None else None),
-            stderr=subprocess.STDOUT,
-        )
-        return out.decode()
-    except subprocess.CalledProcessError as e:
-        raise SolcRunError(e.output.decode()) from e
+    proc = subprocess.run(
+        [solc] + args,
+        input=(input_data.encode() if input_data is not None else None),
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        raise SolcRunError((proc.stderr + proc.stdout).decode(errors="replace"))
+    # Warnings go to stderr and quote source lines, braces included, so only
+    # stdout is returned for parsing. solc --version prints to stdout.
+    return proc.stdout.decode(errors="replace")
 
 
 def get_solc_version(solc_path: Optional[str] = None) -> str:
@@ -61,7 +69,7 @@ def ast_compact_json(file_path: str, solc_path: Optional[str] = None) -> Dict[st
     Returns the JSON produced by `solc --ast-compact-json file.sol`.
     Some solc versions wrap the AST under 'sources'.
     """
-    out = run_solc(["--ast-compact-json", str(file_path)], solc_path=solc_path)
+    out = run_solc(["--ast-compact-json", str(file_path)] + evm_version_args(), solc_path=solc_path)
     data = json.loads(out)
     if isinstance(data, dict) and "sources" in data:
         for _, v in data["sources"].items():
@@ -75,9 +83,11 @@ def standard_json_ast(file_path: str, solc_path: Optional[str] = None) -> Dict[s
     """
     std_input = {
         "language": "Solidity",
-        "sources": {Path(file_path).name: {"urls": [str(Path(file_path).resolve())]}},
-        "settings": {"outputSelection": {"*": {"*": ["*"], "": ["ast"]}}},
+        "sources": {Path(file_path).name: {"content": Path(file_path).read_text(encoding="utf-8")}},
+        "settings": {"outputSelection": {"*": {"": ["ast"]}}},
     }
+    if os.environ.get("INVSOL_EVM_VERSION"):
+        std_input["settings"]["evmVersion"] = os.environ["INVSOL_EVM_VERSION"]
     out = run_solc(["--standard-json"], input_data=json.dumps(std_input), solc_path=solc_path)
     data = json.loads(out)
     sources = data.get("sources") or {}
@@ -93,10 +103,10 @@ def get_ast_best_effort(file_path: str, solc_path: Optional[str] = None) -> Dict
     Tries compact JSON first, then standard-json; returns an AST-like dict.
     """
     try:
-        return ast_compact_json(file_path, solc_path=solc_path)
+        return standard_json_ast(file_path, solc_path=solc_path)
     except (SolcRunError, json.JSONDecodeError):
         pass
     try:
-        return standard_json_ast(file_path, solc_path=solc_path)
+        return ast_compact_json(file_path, solc_path=solc_path)
     except (SolcRunError, json.JSONDecodeError):
         return {"nodes": [], "note": "failed to obtain AST"}

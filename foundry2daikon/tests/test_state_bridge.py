@@ -94,3 +94,31 @@ class TestFiles:
         import tempfile
 
         assert write_daikon_files([], "Bank", tempfile.mkdtemp()) is None
+
+
+def test_arguments_are_declared_at_entry_and_exit():
+    pre = Snapshot({"total": 1})
+    pre.addresses = {"owner": "0xaa"}
+    pre.args = {"newOwner": "0xbb", "msg_sender": "0xaa"}
+    post = Snapshot({"total": 1})
+    post.addresses = {"owner": "0xbb"}
+    run = to_trace_runs([Call("transferOwnership", pre, post)], "C")[0]
+    enter, exit_ = run.program_points
+    assert enter.variables["newOwner"].value == "0xbb"
+    assert exit_.variables["newOwner"].value == "0xbb"
+    assert exit_.variables["owner"].value == "0xbb"
+    assert exit_.variables["msg_sender"].type == "hashcode"
+
+
+class TestEntryVariablesAtExits:
+    def test_an_element_removed_by_the_call_is_not_declared_on_entry(self, tmp_path):
+        pre = Snapshot({}, {"owners": {0: "0xaaa", 1: "0xbbb"}})
+        post = Snapshot({}, {"owners": {0: "0xaaa"}})
+        decls, dtrace = write_daikon_files([Call("removeOwner", pre, post)], "Wallet", tmp_path)
+        text = decls.read_text()
+        entry_block = text.split("ppt Wallet.removeOwner():::ENTER")[1].split("\nppt ")[0]
+        exit_block = text.split("ppt Wallet.removeOwner():::EXIT")[1].split("\nppt ")[0]
+        assert "variable owners[1]" not in entry_block
+        assert "variable owners[1]" not in exit_block
+        assert "variable owners[0]" in entry_block and "variable owners[0]" in exit_block
+        assert "owners[1]" not in dtrace.read_text().split("Wallet.removeOwner():::EXIT")[0].split("Wallet.removeOwner():::ENTER")[-1]

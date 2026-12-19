@@ -17,6 +17,10 @@ COMPARE_RE = re.compile(
 
 ROLE_HINTS = ("owner", "admin", "arbiter", "seller", "manager", "operator", "minter")
 
+FIXED_SENDER_RE = re.compile(
+    r"msg\.sender\s*==\s*(0x[0-9a-fA-F]{40})\b|\b(0x[0-9a-fA-F]{40})\s*==\s*msg\.sender"
+)
+
 
 @dataclass
 class ParamBound:
@@ -239,6 +243,22 @@ def caller_for(
     return None, notes
 
 
+def fixed_sender(fn: Dict[str, Any], access_deps: List[Dict[str, Any]]) -> Optional[str]:
+    """
+    The account a sender check names as a literal, as an address expression.
+
+    The value is written in decimal, so the harness does not depend on the
+    literal's checksum, which newer compilers enforce.
+    """
+    clauses = list(fn.get("requires") or [])
+    clauses += [d.get("condition") or "" for d in access_deps or [] if d.get("function") == fn.get("name")]
+    for clause in clauses:
+        match = FIXED_SENDER_RE.search(clause)
+        if match:
+            return f"address(uint160({int(match.group(1) or match.group(2), 16)}))"
+    return None
+
+
 def plan_for_function(
     fn: Dict[str, Any],
     access_edges: List[Dict[str, Any]],
@@ -249,11 +269,16 @@ def plan_for_function(
 ) -> FuzzPlan:
     plan = FuzzPlan(function=fn.get("name") or "")
 
-    role, notes = caller_for(fn, access_edges, access_deps, getters)
-    plan.notes.extend(notes)
-    if role:
-        plan.caller_role = role
-        plan.caller_expr = f"{role}()"
+    fixed = fixed_sender(fn, access_deps)
+    if fixed:
+        plan.caller_expr = fixed
+        plan.notes.append(f"caller fixed by a sender check: {fixed}")
+    else:
+        role, notes = caller_for(fn, access_edges, access_deps, getters)
+        plan.notes.extend(notes)
+        if role:
+            plan.caller_role = role
+            plan.caller_expr = f"{role}()"
 
     driving = loop_driving_params(fn)
     steps = loop_step_params(fn)
@@ -361,7 +386,7 @@ def plan_for_model(model: Dict[str, Any], *, trip_cap: int = DEFAULT_TRIP_CAP) -
 
     plans: List[FuzzPlan] = []
     for fn in contract.get("functions") or []:
-        if fn.get("synthetic"):
+        if fn.get("synthetic") or fn.get("overridden"):
             continue
         if fn.get("name") in generated:
             continue
@@ -394,4 +419,5 @@ def render_prank(plan: FuzzPlan, uut: str) -> Tuple[List[str], List[str]]:
     """
     if not plan.caller_expr:
         return [], []
-    return [f"vm.startPrank({uut}.{plan.caller_expr});"], ["vm.stopPrank();"]
+    who = plan.caller_expr if plan.caller_expr.startswith("address(") else f"{uut}.{plan.caller_expr}"
+    return [f"vm.startPrank({who});"], ["vm.stopPrank();"]

@@ -98,6 +98,10 @@ class IRFunction(BaseModel):
     body_src: Optional[str] = None
     return_srcs: List[str] = Field(default_factory=list)
 
+    # Low-level calls whose success flag is discarded, for the probe that
+    # records whether each one succeeded.
+    unchecked_calls: List[Dict[str, Any]] = Field(default_factory=list)
+
     # True when this entry is a synthesized/public getter
     synthetic: bool = False  # NEW
 

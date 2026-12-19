@@ -17,6 +17,7 @@ from solidity_parser_util import (
     extract_assert_statements,
 )
 from ginpink import *
+from terms import decode, drop_shifted, element_terms, encode, instantiate_quantifiers, loop_indices, substitute_globals
 
 # IMPORTANT: This is where the Solidity contracts are read from
 SOLIDITY_CONTRACTS_DIR = os.environ.get(
@@ -312,6 +313,7 @@ def executable_forms(mutations, debug=False, strict=False, allowed_vars=None):
     for mutation in mutations:
         if not isinstance(mutation, (str, bytes)):
             mutation = _unparse_mutation(mutation)
+        mutation = decode(mutation)
 
         if debug:
             logging.debug(f"Computing executable form of: {mutation}")
@@ -422,7 +424,7 @@ def _parse_posts_to_ast(postconditions):
     posts_ast = []
     for p in postconditions:
         try:
-            e = qp(p.strip().rstrip(";"))
+            e = qp(encode(p.strip().rstrip(";")))
             if e is not None:
                 posts_ast.append(e)
         except Exception:
@@ -542,6 +544,22 @@ def _resolve_command_sequences(special, method):
     return [[name] for name in DEFAULT_STRATEGIES]
 
 
+def _add_candidates(strategy_record, strategy, candidates, printer):
+    usable = [m for m in candidates if not wellformed_reason(m)]
+    if not usable:
+        return 0
+    record = strategy_record.setdefault(strategy, {"raw": 0, "candidates": 0, "mutations": []})
+    known = set(record["mutations"])
+    added = [m for m in dict.fromkeys(usable) if m not in known]
+    record["mutations"] = sorted(known | set(added))
+    record["candidates"] = len(record["mutations"])
+    record["raw"] += len(added)
+    for m in added:
+        printer.printout(f"[MUTATION] {m}")
+        print(f"[MUTATION] {m}")
+    return len(added)
+
+
 def process_method(
     method_name,
     method_obj,
@@ -554,6 +572,7 @@ def process_method(
     print_to_file=True,
     special=None,
     strict=True,
+    facts=None,
 ):
     """
     Run mutation generation for a single method.
@@ -650,6 +669,27 @@ def process_method(
 
         tracker.save_progress(f"{method_name}.pkl")
         print(f"[PM] Saved tracker progress for {method_name} to {method_name}.pkl")
+
+    substituted = substitute_globals(list(postconditions) + list(invariants or []), facts or [])
+    added = _add_candidates(strategy_record, "variable_substitution", substituted, printer)
+    print(f"[PM] Variable substitution against contract facts added {added} candidates")
+
+    indices = loop_indices(postconditions)
+    instances = instantiate_quantifiers(
+        list(facts or []) + list(postconditions) + list(invariants or []),
+        indices,
+        element_terms(list(postconditions) + list(invariants or []), indices),
+    )
+    added = _add_candidates(strategy_record, "quantifier_instantiation", instances, printer)
+    print(f"[PM] Quantifier instantiation at the loop counters added {added} candidates")
+
+    everything = [m for record in strategy_record.values() for m in record["mutations"]]
+    kept = set(drop_shifted(list(dict.fromkeys(everything))))
+    for record in strategy_record.values():
+        before = len(record["mutations"])
+        record["mutations"] = [m for m in record["mutations"] if m in kept]
+        record["candidates"] = len(record["mutations"])
+        record["redundant"] = before - record["candidates"]
 
     with open(f"{method_name}.strategies.json", "w", encoding="utf-8") as handle:
         json.dump(
@@ -811,6 +851,16 @@ def _info_specs_for(contract_name, function_name):
     return posts, invs
 
 
+def _contract_facts(theory_dir):
+    path = os.path.join(theory_dir, "invsol_facts.json")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return []
+    return [str(f) for f in data.get("contract") or [] if f]
+
+
 def process_with_commands(
     contract_names,
     theory_dir,
@@ -830,6 +880,7 @@ def process_with_commands(
     Top-level driver used by the CLI.
     """
     methods, theories = get_methods_and_theories(contract_names, theory_dir)
+    facts = _contract_facts(theory_dir)
 
     if method_only:
         methods = [m for m in methods if m[0] == method_only]
@@ -909,6 +960,7 @@ def process_with_commands(
             timeout=timeout,
             special=special,
             strict=strict,
+            facts=facts,
         )
 
         results.append(tracker)

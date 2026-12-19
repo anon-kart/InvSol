@@ -2,6 +2,16 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from .bridge import (
+    HARNESS_PRAGMA,
+    LegacyTarget,
+    call_statement,
+    caller_value,
+    canonical_type,
+    deployment,
+    helper_functions,
+)
+from .bridge import prank as bridge_prank
 from .fuzz_plan import FuzzPlan, plan_for_model, render_bound_statements
 
 DEFAULT_ARRAY_LEN = 6
@@ -33,7 +43,7 @@ def _is_payable(fn: Dict[str, Any]) -> bool:
 
 
 def _callable(fn: Dict[str, Any], state_names: Set[str]) -> bool:
-    if fn.get("synthetic"):
+    if fn.get("synthetic") or fn.get("overridden"):
         return False
     if fn.get("name") in state_names:
         return False
@@ -104,8 +114,10 @@ def find_producers(
     return producers[:2]
 
 
-def _literal_for(sol_type: str, index: int) -> str:
+def _literal_for(sol_type: str, index: int, legacy: bool = False) -> str:
     t = (sol_type or "").strip()
+    if legacy:
+        t = canonical_type(t) or t
     if t.startswith("uint") or t.startswith("int"):
         return str(10 * (index + 1))
     if t == "address":
@@ -122,7 +134,7 @@ def _literal_for(sol_type: str, index: int) -> str:
 
 
 def _array_setup(
-    name: str, sol_type: str, index: int, indent: str, tag: str
+    name: str, sol_type: str, index: int, indent: str, tag: str, legacy: bool = False
 ) -> Tuple[List[str], str]:
     """
     Build a small in-memory array for a call argument.
@@ -132,7 +144,7 @@ def _array_setup(
     because one test may seed state and then call the function under test, and
     both may take an array parameter of the same name at the same position.
     """
-    element = _element_type(sol_type)
+    element = _element_type(canonical_type(sol_type) or sol_type if legacy else sol_type)
     var = f"_{tag}_{name}_{index}"
     lines = [f"{element}[] memory {var} = new {element}[]({DEFAULT_ARRAY_LEN});"]
     lines.append(f"for (uint256 k = 0; k < {DEFAULT_ARRAY_LEN}; k++) {{")
@@ -143,7 +155,7 @@ def _array_setup(
     elif element.startswith("bytes32"):
         lines.append(f"    {var}[k] = keccak256(abi.encodePacked(k));")
     else:
-        lines.append(f"    {var}[k] = {_literal_for(element, 0)};")
+        lines.append(f"    {var}[k] = {_literal_for(element, 0, legacy)};")
     lines.append("}")
     return [f"{indent}{line}" for line in lines], var
 
@@ -153,6 +165,7 @@ def _call_arguments(
     plan: Optional[FuzzPlan],
     indent: str,
     tag: str,
+    legacy: bool = False,
 ) -> Tuple[List[str], List[str]]:
     setup: List[str] = []
     args: List[str] = []
@@ -164,11 +177,11 @@ def _call_arguments(
 
         if _is_array(sol_type):
             if _is_dynamic_array(sol_type):
-                lines, var = _array_setup(name, sol_type, i, indent, tag)
+                lines, var = _array_setup(name, sol_type, i, indent, tag, legacy)
                 setup.extend(lines)
                 args.append(var)
             else:
-                args.append(f"{sol_type}(0)")
+                args.append(f"{canonical_type(sol_type) or sol_type if legacy else sol_type}(0)")
             continue
 
         if name in bounded:
@@ -178,7 +191,7 @@ def _call_arguments(
         if sol_type == "address":
             args.append(ACTORS[i % len(ACTORS)])
         else:
-            args.append(_literal_for(sol_type, i))
+            args.append(_literal_for(sol_type, i, legacy))
 
     return setup, args
 
@@ -197,29 +210,30 @@ def _seed_block(
     producers: List[Dict[str, Any]],
     plans: Dict[str, FuzzPlan],
     indent: str,
+    legacy: bool = False,
 ) -> List[str]:
     lines: List[str] = []
     for position, producer in enumerate(producers):
         plan = plans.get(producer.get("name") or "")
-        setup, args = _call_arguments(producer, None, indent, f"seed{position}")
+        setup, args = _call_arguments(producer, None, indent, f"seed{position}", legacy)
+        call = call_statement(producer, args, "1 ether" if _is_payable(producer) else "", legacy)
+        if call is None:
+            continue
         lines.extend(setup)
 
         caller = plan.caller_expr if plan and plan.caller_expr else None
-        value = "{value: 1 ether}" if _is_payable(producer) else ""
-        call = f"uut.{producer['name']}{value}({', '.join(args)})"
-
         if caller:
-            lines.append(f"{indent}vm.startPrank(uut.{caller});")
-            lines.append(f"{indent}try {call} {{}} catch {{}}")
+            lines.append(f"{indent}{bridge_prank(caller_value(caller, legacy), legacy, start=True)}")
+            lines.append(f"{indent}{call}")
             lines.append(f"{indent}vm.stopPrank();")
             continue
 
         if _writes_sender_keyed_state(producer):
             for actor in ACTORS:
-                lines.append(f"{indent}vm.prank({actor});")
-                lines.append(f"{indent}try {call} {{}} catch {{}}")
+                lines.append(f"{indent}{bridge_prank(actor, legacy)}")
+                lines.append(f"{indent}{call}")
         else:
-            lines.append(f"{indent}try {call} {{}} catch {{}}")
+            lines.append(f"{indent}{call}")
     return lines
 
 
@@ -240,12 +254,14 @@ def _writes_sender_keyed_state(fn: Dict[str, Any]) -> bool:
     return any("msg.sender" in (m or "") for m in (fn.get("member_accesses") or []))
 
 
-def _constructor_args(functions: List[Dict[str, Any]]) -> str:
+def _constructor_args(functions: List[Dict[str, Any]]) -> Optional[str]:
     for fn in functions:
         if fn.get("name") == "constructor":
             args = []
             for i, param in enumerate(fn.get("params") or []):
                 sol_type = param.get("type") or "uint256"
+                if sol_type.startswith("struct ") or sol_type.startswith("mapping"):
+                    return None
                 if _is_dynamic_array(sol_type):
                     args.append(f"new {_element_type(sol_type)}[](0)")
                 else:
@@ -254,14 +270,46 @@ def _constructor_args(functions: List[Dict[str, Any]]) -> str:
     return ""
 
 
-def generate_loop_harness(model: Dict[str, Any], *, contract_name: str, import_path: str) -> str:
+RECEIVER_HOOKS = [
+    "",
+    "    function onERC721Received(address, address, uint256, bytes calldata) external pure returns (bytes4) {",
+    "        return 0x150b7a02;",
+    "    }",
+    "",
+    "    function onERC1155Received(address, address, uint256, uint256, bytes calldata) external pure returns (bytes4) {",
+    "        return 0xf23a6e61;",
+    "    }",
+    "",
+    "    function onERC1155BatchReceived(address, address, uint256[] calldata, uint256[] calldata, bytes calldata)",
+    "        external",
+    "        pure",
+    "        returns (bytes4)",
+    "    {",
+    "        return 0xbc197c81;",
+    "    }",
+    "",
+    "    receive() external payable {}",
+]
+
+
+def generate_loop_harness(
+    model: Dict[str, Any],
+    *,
+    contract_name: str,
+    import_path: str,
+    deploy_args: Optional[str] = None,
+    fuzz_runs: Optional[Dict[str, int]] = None,
+    legacy: Optional[LegacyTarget] = None,
+) -> str:
     """
     Emit a test contract that drives every loop-bearing function.
 
     Each test bounds its numeric arguments using the fuzz plan, impersonates the
     role the function requires, seeds any state the loops read, and calls the
     function inside try/catch so a revert records a trace without failing the
-    run.
+    run. A function named in fuzz_runs gets that many runs through Foundry's
+    inline configuration, which is how refinement spends more of its budget on
+    the functions whose invariants failed.
     """
     contract = model.get("contract") or model
     functions = list(contract.get("functions") or [])
@@ -270,25 +318,49 @@ def generate_loop_harness(model: Dict[str, Any], *, contract_name: str, import_p
 
     pragma = str(model.get("pragma") or "").strip()
     pragma_line = f"pragma solidity {pragma};" if pragma else "pragma solidity >=0.8.0 <0.9.0;"
+    is_legacy = legacy is not None
 
     L: List[str] = []
     L.append("// SPDX-License-Identifier: MIT")
-    L.append(pragma_line)
+    L.append(f"pragma solidity {HARNESS_PRAGMA};" if is_legacy else pragma_line)
     L.append("")
     L.append('import "forge-std/Test.sol";')
-    L.append(f'import {{{contract_name}}} from "{import_path}";')
+    if not is_legacy:
+        L.append(f'import {{{contract_name}}} from "{import_path}";')
     L.append("")
     L.append(f"contract {contract_name}_LoopHarness is Test {{")
-    L.append(f"    {contract_name} internal uut;")
+    deploy_lines: List[str] = []
+    if is_legacy:
+        declarations, deploy_lines = deployment(legacy, deploy_args, functions)
+        L.append("    address internal uut;")
+        L.extend(declarations)
+    else:
+        L.append(f"    {contract_name} internal uut;")
     for i, actor in enumerate(ACTORS):
         L.append(f"    address internal {actor} = address(uint160(0xA110 + {i}));")
     L.append("")
     L.append("    function setUp() public {")
-    L.append(f"        uut = new {contract_name}({_constructor_args(functions)});")
+    if is_legacy:
+        L.extend(f"        {line}" for line in deploy_lines)
+    elif deploy_args or _constructor_args(functions) is None:
+        # The same deployment as the sequence harness: the recorded
+        # constructor arguments of the real deployment.
+        L.append(f'        bytes memory code = abi.encodePacked(type({contract_name}).creationCode, hex"{deploy_args or ""}");')
+        L.append("        address made;")
+        L.append("        assembly {")
+        L.append("            made := create(0, add(code, 0x20), mload(code))")
+        L.append("        }")
+        L.append('        require(made != address(0), "deployment reverted");')
+        L.append(f"        uut = {contract_name}(payable(made));")
+    else:
+        L.append(f"        uut = new {contract_name}({_constructor_args(functions)});")
     L.append("        vm.deal(address(this), 100 ether);")
     for actor in ACTORS:
         L.append(f"        vm.deal({actor}, 10 ether);")
     L.append("    }")
+    L.extend(RECEIVER_HOOKS)
+    if is_legacy:
+        L.extend(helper_functions())
 
     emitted = 0
     for fn in functions:
@@ -302,27 +374,27 @@ def generate_loop_harness(model: Dict[str, Any], *, contract_name: str, import_p
         producers = find_producers(fn, functions, state_names)
         sig = _signature_params(fn, plan)
         indent = "        "
+        setup, args = _call_arguments(fn, plan, indent, "call", is_legacy)
+        call = call_statement(fn, args, "1 ether" if _is_payable(fn) else "", is_legacy)
+        if call is None:
+            continue
 
         L.append("")
+        if fuzz_runs and name in fuzz_runs:
+            L.append(f"    /// forge-config: default.fuzz.runs = {int(fuzz_runs[name])}")
         L.append(f"    function testFuzz_{name}({', '.join(sig)}) public {{")
 
         for statement in render_bound_statements(plan) if plan else []:
             L.append(f"{indent}{statement}")
 
-        L.extend(_seed_block(producers, plans, indent))
-
-        setup, args = _call_arguments(fn, plan, indent, "call")
+        L.extend(_seed_block(producers, plans, indent, is_legacy))
         L.extend(setup)
 
         caller = plan.caller_expr if plan and plan.caller_expr else None
         if caller:
-            L.append(f"{indent}vm.startPrank(uut.{caller});")
+            L.append(f"{indent}{bridge_prank(caller_value(caller, is_legacy), is_legacy, start=True)}")
 
-        value = ""
-        if _is_payable(fn):
-            value = "{value: 1 ether}"
-
-        L.append(f"{indent}try uut.{name}{value}({', '.join(args)}) {{}} catch {{}}")
+        L.append(f"{indent}{call}")
 
         if caller:
             L.append(f"{indent}vm.stopPrank();")
@@ -333,7 +405,7 @@ def generate_loop_harness(model: Dict[str, Any], *, contract_name: str, import_p
     if emitted == 0:
         L.append("")
         L.append("    function test_noLoops() public view {")
-        L.append("        assertTrue(address(uut) != address(0));")
+        L.append(f"        assertTrue({'uut' if is_legacy else 'address(uut)'} != address(0));")
         L.append("    }")
 
     L.append("}")

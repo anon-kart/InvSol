@@ -9,7 +9,7 @@ import logging
 import re
 
 # === SETUP LOGGER ===
-logging.basicConfig(level=logging.INFO, format="DTRACE_LOG: %(message)s")
+log = logging.getLogger(__name__)
 
 
 def quote_for_daikon_string(val: str) -> str:
@@ -63,41 +63,41 @@ def generate_dtrace(trace_runs: list[TraceRun], ppt_declared_vars: dict) -> str:
     generate the Daikon .dtrace file content as a single string.
     """
 
-    logging.info("=================== START generate_dtrace ===================")
+    log.debug("=================== START generate_dtrace ===================")
     lines = []
 
     for run_idx, run in enumerate(trace_runs):
         nonce = run.invocation_nonce
-        logging.info(f"[RUN {run_idx}] Invocation nonce = {nonce}")
+        log.debug(f"[RUN {run_idx}] Invocation nonce = {nonce}")
 
         for ppt_idx, ppt in enumerate(run.program_points):
             ppt_name = ppt.name
             lines.append(f"{ppt_name}")
-            logging.info(f"  [PPT {ppt_idx}] Name = {ppt_name}")
+            log.debug(f"  [PPT {ppt_idx}] Name = {ppt_name}")
 
             # Synthetic 'this' variable
             lines.append("this")
             lines.append("0x1")
             lines.append("1")
-            logging.info("    -> this = 0x1")
+            log.debug("    -> this = 0x1")
 
             # Synthetic 'this_invocation_nonce'
             lines.append("this_invocation_nonce")
             lines.append(f"{nonce}")
             lines.append("1")
-            logging.info(f"    -> this_invocation_nonce = {nonce}")
+            log.debug(f"    -> this_invocation_nonce = {nonce}")
 
             # Declared variables for this ppt
             declared_vars = ppt_declared_vars.get(ppt_name, {})
             seen_vars = ppt.variables
 
-            logging.info(f"    -> Declared variables for this PPT ({len(declared_vars)} total):")
+            log.debug(f"    -> Declared variables for this PPT ({len(declared_vars)} total):")
             for var_name in sorted(declared_vars.keys()):
                 var_type = declared_vars[var_name]
-                logging.info(f"       - {var_name}: declared_type={var_type}")
+                log.debug(f"       - {var_name}: declared_type={var_type}")
 
             # Emit values for variables actually declared in this ppt
-            logging.info("    -> Emitting values:")
+            log.debug("    -> Emitting values:")
             for var_name in sorted(declared_vars.keys()):
                 var_type = declared_vars[var_name]
                 lines.append(var_name)
@@ -118,7 +118,7 @@ def generate_dtrace(trace_runs: list[TraceRun], ppt_declared_vars: dict) -> str:
                     else:  # int or numeric
                         formatted_val = sanitize_numeric(val)
 
-                    logging.info(f"       - {var_name}: PRESENT -> {formatted_val}")
+                    log.debug(f"       - {var_name}: PRESENT -> {formatted_val}")
                     lines.append(formatted_val)
                 else:
                     # Proper placeholder by type
@@ -128,7 +128,7 @@ def generate_dtrace(trace_runs: list[TraceRun], ppt_declared_vars: dict) -> str:
                         placeholder = "0x0"
                     else:
                         placeholder = "0"
-                    logging.info(f"       - {var_name}: MISSING -> {placeholder}")
+                    log.debug(f"       - {var_name}: MISSING -> {placeholder}")
                     lines.append(placeholder)
 
                 # Each variable ends with '1' line (value count)
@@ -136,7 +136,7 @@ def generate_dtrace(trace_runs: list[TraceRun], ppt_declared_vars: dict) -> str:
 
             # Blank line between samples
             lines.append("")
-            logging.info("    -> END of PPT block\n")
+            log.debug("    -> END of PPT block\n")
 
-    logging.info("=================== END generate_dtrace ===================")
+    log.debug("=================== END generate_dtrace ===================")
     return "\n".join(lines).strip() + "\n"

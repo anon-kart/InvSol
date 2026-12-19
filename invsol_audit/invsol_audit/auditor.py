@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import re
+
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from .encode import LoopModel, VerificationCondition, build_conditions, build_loop_model
 from .encode import build_function_condition, build_function_model
@@ -13,6 +15,7 @@ VERDICT_VERIFIED = "verified"
 VERDICT_REFUTED = "refuted"
 VERDICT_UNKNOWN = "unknown"
 VERDICT_UNSUPPORTED = "unsupported"
+REENTRY_DETAIL = "broken by a call back into the contract"
 
 
 @dataclass
@@ -32,6 +35,8 @@ class Verdict:
     counterexample: Dict[str, str] = field(default_factory=dict)
     conditions: List[Dict[str, Any]] = field(default_factory=list)
     assumptions: List[str] = field(default_factory=list)
+    scope: str = ""
+    origin: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -42,6 +47,8 @@ class Verdict:
             "counterexample": self.counterexample,
             "conditions": self.conditions,
             "assumptions": self.assumptions,
+            "scope": self.scope,
+            "origin": self.origin,
         }
 
 
@@ -143,9 +150,23 @@ def check_invariant(model: LoopModel, invariant: str) -> Verdict:
     )
 
 
+def checked_arithmetic(version: Optional[str]) -> bool:
+    """
+    Whether arithmetic reverts on overflow for this compiler version.
+
+    Solidity 0.8.0 made overflow revert by default. Before it, arithmetic wraps.
+    An unknown version is treated as 0.8 or later.
+    """
+    match = re.match(r"\D*(\d+)\.(\d+)\.(\d+)", version or "")
+    if not match:
+        return True
+    return tuple(int(part) for part in match.groups()) >= (0, 8, 0)
+
+
 def audit_contract(
     ir: Dict[str, Any],
     relations: Dict[str, Sequence[Any]],
+    checked: bool = True,
 ) -> List[Verdict]:
     """
     Check every loop-scoped relation against the loop it belongs to.
@@ -162,7 +183,7 @@ def audit_contract(
         for loop in fn.get("loops") or []:
             loop_id = loop.get("loop_id") or ""
             try:
-                model = build_loop_model(loop)
+                model = build_loop_model(loop, checked=checked)
             except ParseError as exc:
                 # One loop the encoder cannot express must not take the rest of
                 # the contract with it. Record why and carry on.
@@ -194,9 +215,130 @@ def _field(relation: Any, name: str) -> str:
     return str(getattr(relation, name, "") or "")
 
 
+def _direct_writes(fn: Dict[str, Any]) -> Set[str]:
+    out = {str(n) for n in fn.get("writes") or [] if n}
+    out |= {str(t["var"]) for t in fn.get("storage_writes") or [] if t.get("var")}
+    out |= {str(e["var"]) for e in fn.get("length_effects") or [] if e.get("var")}
+    return out
+
+
+def may_write(ir: Dict[str, Any]) -> Dict[str, Optional[Set[str]]]:
+    """
+    Every state variable each function can change, by any route.
+
+    A function changes what it assigns itself, what its modifiers assign, and
+    what any internal function it calls assigns, transitively. A function that
+    makes an external call, directly or through a callee or modifier, can be
+    re-entered, and the reentrant call can change anything, so its entry is
+    None. A modifier with no recorded effects is also treated as None, because
+    nothing is known about it.
+    """
+    contract = ir.get("contract") or ir
+    functions = [f for f in contract.get("functions") or [] if not f.get("synthetic")]
+    by_name: Dict[str, List[Dict[str, Any]]] = {}
+    for fn in functions:
+        by_name.setdefault(fn.get("name") or "", []).append(fn)
+    modifiers = contract.get("modifier_effects")
+
+    def closure(fn: Dict[str, Any]) -> Optional[Set[str]]:
+        writes: Set[str] = set()
+        seen: Set[int] = set()
+        stack = [("function", fn)]
+        while stack:
+            kind, item = stack.pop()
+            if kind == "function":
+                if id(item) in seen:
+                    continue
+                seen.add(id(item))
+                if item.get("external_calls"):
+                    return None
+                writes |= _direct_writes(item)
+                for name in item.get("modifiers") or []:
+                    stack.append(("modifier", name))
+                for name in item.get("internal_calls") or []:
+                    for callee in by_name.get(name, []):
+                        stack.append(("function", callee))
+            else:
+                if modifiers is None or item not in modifiers:
+                    return None
+                effect = modifiers[item]
+                if effect.get("external"):
+                    return None
+                writes |= set(effect.get("writes") or [])
+                for name in effect.get("calls") or []:
+                    for callee in by_name.get(name, []):
+                        stack.append(("function", callee))
+        return writes
+
+    return {fn.get("name") or "": closure(fn) for fn in functions}
+
+
+def _state_names(ir: Dict[str, Any]) -> Set[str]:
+    state = (ir.get("contract") or ir).get("state") or {}
+    names = {v.get("name") for v in state.get("variables") or [] if v.get("name")}
+    names |= {m.get("name") for m in state.get("mappings") or [] if m.get("name")}
+    return {str(n) for n in names}
+
+
+def _function_model(fn: Dict[str, Any], writes: Optional[Set[str]], everything: Set[str]):
+    model = build_function_model(fn)
+    if writes is None:
+        model.writes = set(everything) | model.writes
+        model.notes.append("may be re-entered or runs code whose effects are unknown, so any state may change")
+    else:
+        model.writes = set(writes) | model.writes
+    return model
+
+
+def audit_function_postconditions(
+    ir: Dict[str, Any],
+    candidates: Dict[str, Sequence[str]],
+) -> List[Verdict]:
+    """
+    Check two-state postconditions such as x == old(x) for each function.
+
+    Only a property over state the function cannot change is verified; any
+    other comes back unknown, because written values are not modelled.
+    """
+    contract = ir.get("contract") or ir
+    writes = may_write(ir)
+    everything = _state_names(ir)
+    verdicts: List[Verdict] = []
+    for fn in contract.get("functions") or []:
+        name = fn.get("name") or ""
+        if fn.get("synthetic") or fn.get("overridden") or name not in candidates:
+            continue
+        model = _function_model(fn, writes.get(name), everything)
+        for invariant in candidates[name]:
+            try:
+                parse_expression(invariant)
+            except ParseError as exc:
+                verdicts.append(Verdict(loop_id=f"{name}::post", invariant=invariant,
+                                        status=VERDICT_UNSUPPORTED, detail=str(exc)))
+                continue
+            condition = build_function_condition(model, invariant)
+            if not condition.smt:
+                verdicts.append(Verdict(loop_id=f"{name}::post", invariant=invariant,
+                                        status=VERDICT_UNKNOWN, detail="could not encode"))
+                continue
+            status, _ = solve(condition.smt)
+            verdicts.append(
+                Verdict(
+                    loop_id=f"{name}::post",
+                    invariant=invariant,
+                    status=VERDICT_VERIFIED if status == VERDICT_VERIFIED else VERDICT_UNKNOWN,
+                    detail="holds for every execution of this function" if status == VERDICT_VERIFIED
+                    else "the function may change the state it mentions",
+                    assumptions=condition.assumptions,
+                )
+            )
+    return verdicts
+
+
 def audit_contract_invariants(
     ir: Dict[str, Any],
     invariants: Sequence[str],
+    checked: bool = True,
 ) -> List[Verdict]:
     """
     Check each contract-level invariant against every function that can run.
@@ -209,13 +351,17 @@ def audit_contract_invariants(
     """
     contract = ir.get("contract") or ir
     verdicts: List[Verdict] = []
+    writes = may_write(ir)
+    everything = _state_names(ir)
 
     functions = [
         fn
         for fn in contract.get("functions") or []
         if not fn.get("synthetic")
+        and not fn.get("overridden")
         and (fn.get("mutability") or "") not in {"view", "pure"}
-        and (fn.get("name") or "") not in {"", "receive", "fallback"}
+        and (fn.get("visibility") or "") in {"public", "external"}
+        and (fn.get("name") or "") not in {"", "constructor"}
     ]
 
     for invariant in invariants:
@@ -236,8 +382,19 @@ def audit_contract_invariants(
             )
             continue
 
+        if not checked and re.search(r"[-+*]", invariant):
+            verdicts.append(
+                Verdict(
+                    loop_id="contract",
+                    invariant=invariant,
+                    status=VERDICT_UNKNOWN,
+                    detail="arithmetic wraps before Solidity 0.8 and is not modelled at function level",
+                )
+            )
+            continue
+
         for fn in functions:
-            model = build_function_model(fn)
+            model = _function_model(fn, writes.get(fn.get("name") or ""), everything)
             condition = build_function_condition(model, invariant)
             if not condition.smt:
                 verdicts.append(

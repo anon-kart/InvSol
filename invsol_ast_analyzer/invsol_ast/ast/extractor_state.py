@@ -83,3 +83,17 @@ def extract_state(norm_ast: Dict[str, Any]) -> Dict[str, Any]:
         "mappings": mappings,
         "structs": extract_structs(norm_ast),
     }
+
+
+def fixed_by_code(norm_ast: Dict[str, Any]) -> List[str]:
+    """State variables declared constant or immutable, whose values are part of the code."""
+    out: List[str] = []
+    for contract in norm_ast.get("contracts", []):
+        for vd in find_by_type(contract, "VariableDeclaration"):
+            if not vd.get("stateVariable"):
+                continue
+            if vd.get("constant") or vd.get("mutability") in ("constant", "immutable"):
+                name = vd.get("name") or ""
+                if name and name not in out:
+                    out.append(name)
+    return out

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Tuple
 
-from . import loop_probe, state_probe
+from . import call_probe, loop_probe, state_probe
 from .loop_probe import Edit, add_console_import, apply_edits
 
 
@@ -18,6 +18,7 @@ def instrument(
     *,
     loops: bool = True,
     state: bool = True,
+    calls: bool = True,
 ) -> Tuple[str, Dict[str, List[Dict[str, Any]]]]:
     """
     Add loop probes and function-boundary state probes in a single pass.
@@ -30,7 +31,9 @@ def instrument(
     Where a loop probe rewrites a span and a state probe would insert inside it,
     the state probe is dropped. That only arises for a return used as the whole
     body of a brace-less loop, and losing one exit snapshot is preferable to
-    producing a file that does not compile.
+    producing a file that does not compile. Call probes, which rewrite a
+    statement whose call result is discarded, follow the same rule against
+    loop rewrites.
     """
     loop_edits: List[Edit] = []
     loop_manifest: List[Dict[str, Any]] = []
@@ -46,16 +49,28 @@ def instrument(
         state_manifest = [p.to_dict() for p in built]
 
     replacements = [e for e in loop_edits if e.length > 0]
+    call_edits: List[Edit] = []
+    call_manifest: List[Dict[str, Any]] = []
+    if calls:
+        found_edits, found_probes = call_probe.build_edits(source, ir)
+        others = loop_edits + state_edits
+        for edit, probe in zip(found_edits, found_probes):
+            inside = any(edit.offset < o.offset < edit.offset + edit.length for o in others)
+            if not inside and not any(_overlaps(edit, r) for r in replacements):
+                call_edits.append(edit)
+                call_manifest.append(probe.to_dict())
+    replacements += call_edits
     kept = [e for e in state_edits if not any(_overlaps(e, r) for r in replacements)]
     dropped = len(state_edits) - len(kept)
 
-    edits = loop_edits + kept
+    edits = loop_edits + call_edits + kept
     if not edits:
-        return source, {"loops": [], "state": [], "dropped_state_edits": 0}
+        return source, {"loops": [], "state": [], "calls": [], "dropped_state_edits": 0}
 
     out = add_console_import(apply_edits(source, edits))
     return out, {
         "loops": loop_manifest,
         "state": state_manifest,
+        "calls": call_manifest,
         "dropped_state_edits": dropped,
     }

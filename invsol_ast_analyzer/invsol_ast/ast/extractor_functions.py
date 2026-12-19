@@ -1,5 +1,6 @@
 from typing import Any, Dict, List
 from .extractor_core import find_by_type
+from .call_results import discarded_low_level_calls
 
 
 def _type_string(n: Dict[str, Any]) -> str:
@@ -126,6 +127,7 @@ def extract_functions(norm_ast: Dict[str, Any]) -> List[Dict[str, Any]]:
                 "src": fn.get("src"),
                 "body_src": body.get("src"),
                 "return_srcs": returns_srcs,
+                "unchecked_calls": discarded_low_level_calls(body),
             })
 
         # 2) Synthetic getters for public state variables

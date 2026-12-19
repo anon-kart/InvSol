@@ -275,6 +275,31 @@ def extract_function_effects(norm_ast: Dict[str, Any], state_index: Dict[str, st
                             # emit scalar write entry with a null key
                             acc["storage_writes"].add((vname, None, "assign"))
 
+                # Case 3: tuple assignment: (a, b) = ...
+                if lhs.get("nodeType") == "TupleExpression":
+                    for part in lhs.get("components") or []:
+                        vname = (part or {}).get("name") or ""
+                        if (part or {}).get("nodeType") == "Identifier" and _is_state_identifier(vname, state_index):
+                            acc["writes"].add(vname)
+                            if not state_index.get(vname, "").startswith("mapping"):
+                                acc["storage_writes"].add((vname, None, "assign"))
+
+            # Increments, decrements and delete change state without an Assignment node.
+            for op in find_by_type(fn, "UnaryOperation"):
+                if op.get("operator") not in ("++", "--", "delete"):
+                    continue
+                target = op.get("subExpression") or {}
+                if target.get("nodeType") == "Identifier":
+                    vname = target.get("name") or ""
+                    if _is_state_identifier(vname, state_index) and not state_index.get(vname, "").startswith("mapping"):
+                        acc["writes"].add(vname)
+                        acc["storage_writes"].add((vname, None, "update"))
+                elif target.get("nodeType") == "IndexAccess":
+                    base2 = _base_state_identifier(target.get("baseExpression") or {})
+                    if base2 and _is_state_identifier(base2, state_index):
+                        acc["writes"].add(base2)
+                        acc["storage_writes"].add((base2, _render_expr_simple(target.get("indexExpression")), "element"))
+
             # Length-changing calls: arr.push(x), arr.pop(), delete arr.
             # These are FunctionCall and UnaryOperation nodes rather than
             # Assignment nodes, so the loop above never sees them.
@@ -316,6 +341,11 @@ def extract_function_effects(norm_ast: Dict[str, Any], state_index: Dict[str, st
                     expr = fc.get("expression") or {}
                     if expr.get("nodeType") == "Identifier":
                         acc["internal_calls"].add(expr.get("name") or "call")
+                    elif (
+                        expr.get("nodeType") == "MemberAccess"
+                        and (expr.get("expression") or {}).get("name") == "super"
+                    ):
+                        acc["internal_calls"].add(expr.get("memberName") or "call")
 
             # Emits
             for em in find_by_type(fn, "EmitStatement"):
@@ -419,6 +449,7 @@ def summarize_loop_body(
         "declared_vars": roles["declared_vars"],
         "carried_types": roles["carried_types"],
         "external_call_kinds": roles["external_call_kinds"],
+        "call_sites": roles["call_sites"],
         "storage_aliases": extract_storage_aliases(loop_node, state_index),
         "length_effects": extract_length_effects(loop_node, state_index),
         # Solidity 0.8 reverts on overflow, so checked arithmetic can be read as

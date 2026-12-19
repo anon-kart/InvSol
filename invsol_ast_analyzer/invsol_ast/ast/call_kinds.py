@@ -91,6 +91,30 @@ def _is_address_like(type_string: str) -> bool:
     return head == "address" or head == "address payable" or t.startswith("contract ")
 
 
+def _called(expr: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    The member a call invokes, past the options that set its value or gas.
+
+    Since 0.6 these are written x.call{value: v}(data); before that they were
+    calls of their own, x.call.value(v)(data), whose result is then called.
+    """
+    while True:
+        nt = expr.get("nodeType")
+        if nt == "FunctionCallOptions":
+            expr = expr.get("expression") or {}
+            continue
+        if nt == "FunctionCall":
+            inner = expr.get("expression") or {}
+            if (
+                inner.get("nodeType") == "MemberAccess"
+                and inner.get("memberName") in ("value", "gas")
+                and _type_string(inner.get("expression")).startswith("function ")
+            ):
+                expr = inner.get("expression") or {}
+                continue
+        return expr
+
+
 def classify_call(fc: Dict[str, Any]) -> Dict[str, Any]:
     """
     Classify a FunctionCall node.
@@ -109,7 +133,7 @@ def classify_call(fc: Dict[str, Any]) -> Dict[str, Any]:
     if (fc.get("kind") or "") == "typeConversion":
         return {"kind": _KIND_CAST, "callee": "", "receiver": "", "external": False}
 
-    expr = fc.get("expression") or {}
+    expr = _called(fc.get("expression") or {})
     nt = expr.get("nodeType")
 
     if nt == "Identifier":
@@ -128,7 +152,7 @@ def classify_call(fc: Dict[str, Any]) -> Dict[str, Any]:
     base_root = _root_identifier(base)
     base_type = _type_string(base)
 
-    if base_root in BUILTIN_GLOBALS:
+    if base.get("nodeType") == "Identifier" and base_root in BUILTIN_GLOBALS:
         return {
             "kind": _KIND_BUILTIN,
             "callee": member,

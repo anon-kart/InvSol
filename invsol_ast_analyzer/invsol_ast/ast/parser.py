@@ -28,13 +28,20 @@ def _allow_placeholder() -> bool:
 
 
 def _run(cmd: list) -> str:
+    """
+    Run solc and return what it wrote to stdout.
+
+    Warnings go to stderr and quote source lines, braces included, so they
+    are kept out of the output that is parsed as JSON. They are reported
+    only when solc fails.
+    """
     try:
-        out = subprocess.check_output(cmd, stderr=subprocess.STDOUT)
-        return out.decode()
+        proc = subprocess.run(cmd, capture_output=True)
     except FileNotFoundError as e:
         raise SolcNotFound("solc was not found on PATH. Install solc or set SOLC_PATH.") from e
-    except subprocess.CalledProcessError as e:
-        raise SolcRunError(e.output.decode(errors="replace")) from e
+    if proc.returncode != 0:
+        raise SolcRunError((proc.stderr + proc.stdout).decode(errors="replace"))
+    return proc.stdout.decode(errors="replace")
 
 
 def _count_contracts(ast: Any) -> int:
@@ -140,7 +147,7 @@ def parse_solidity_to_ast(path: str) -> Dict[str, Any]:
     }
     try:
         raw = subprocess.check_output(
-            [solc, "--standard-json"],
+            [solc, "--standard-json", "--allow-paths", str(p.resolve().parent)],
             input=json.dumps(std_input).encode(),
             stderr=subprocess.STDOUT,
         )

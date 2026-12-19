@@ -24,6 +24,9 @@ def normalize_ast(ast_bundle: Dict[str, Any]) -> Dict[str, Any]:
     elif isinstance(nodes, dict):
         collect_contracts(nodes)
 
+    for c in contracts:
+        _upgrade_legacy_functions(c)
+
     # NEW: annotate each node under a function with contextual attributes
     for c in contracts:
         _annotate_function_context(c)
@@ -33,6 +36,34 @@ def normalize_ast(ast_bundle: Dict[str, Any]) -> Dict[str, Any]:
         "contracts": contracts,
         "augmented": True,  # helpful flag when you dump with --dump-ast
     }
+
+def _upgrade_legacy_functions(contract: Dict[str, Any]) -> None:
+    """
+    Give functions from a pre-0.5 AST the kind and mutability later ASTs carry.
+
+    A constructor named after its contract becomes an unnamed function of kind
+    constructor, and an unnamed function that is not a constructor is the
+    fallback, so every later stage sees the names it sees for 0.8 code.
+    """
+    for member in contract.get("nodes") or []:
+        if not isinstance(member, dict) or member.get("nodeType") != "FunctionDefinition":
+            continue
+        if "kind" not in member:
+            if member.get("isConstructor"):
+                member["kind"] = "constructor"
+                member["name"] = ""
+            elif not member.get("name"):
+                member["kind"] = "fallback"
+            else:
+                member["kind"] = "function"
+        if "stateMutability" not in member:
+            if member.get("payable"):
+                member["stateMutability"] = "payable"
+            elif member.get("constant"):
+                member["stateMutability"] = "view"
+            else:
+                member["stateMutability"] = "nonpayable"
+
 
 def _annotate_function_context(contract: Dict[str, Any]) -> None:
     cname = contract.get("name") or ""

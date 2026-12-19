@@ -465,3 +465,83 @@ class TestVerboseTraceEchoes:
         summary = summarise(parse_lines(VERBOSE_FORGE_TRACE.splitlines()))
         assert len(summary["loops"]) == 1
         assert summary["loops"][0]["observed_vars"] == ["total"]
+
+
+PAYOUT_SOURCE = """// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+contract Payout {
+    function distribute(address[] memory recipients, uint amount) public {
+        for (uint i = 0; i < recipients.length; i++) {
+            payable(recipients[i]).transfer(amount);
+        }
+    }
+}
+"""
+
+
+def _payout_ir(params, bounds):
+    start = PAYOUT_SOURCE.index("for (")
+    end = PAYOUT_SOURCE.index("}", PAYOUT_SOURCE.index("transfer")) + 1
+    body = PAYOUT_SOURCE.index("{", start)
+    return {
+        "contract": {
+            "name": "Payout",
+            "functions": [{
+                "name": "distribute",
+                "params": params,
+                "loops": [{
+                    "loop_id": "Payout.distribute#loop0",
+                    "type": "for",
+                    "src": f"{start}:{end - start}:0",
+                    "body_src": f"{body}:{end - body}:0",
+                    "body_is_block": True,
+                    "bounds": bounds,
+                    "body_summary": {"indices": ["i"], "carried_types": {"i": "uint256"}},
+                }],
+            }],
+        }
+    }
+
+
+def test_element_read_at_the_counter_is_logged_each_iteration():
+    ir = _payout_ir(
+        [{"name": "recipients", "type": "address[] memory"}, {"name": "amount", "type": "uint256"}],
+        {"index": "i", "lower": "0", "upper": "recipients.length", "inclusive_upper": False},
+    )
+    out, manifest = instrument(PAYOUT_SOURCE, ir)
+    assert 'console.log("[INVSOL] ITER_ELEM Payout.distribute#loop0 recipients[i]", recipients[i]);' in out
+    assert manifest[0]["elements"] == [{"name": "recipients[i]", "type": "address"}]
+
+
+def test_element_is_not_logged_when_the_guard_does_not_keep_it_in_range():
+    params = [{"name": "recipients", "type": "address[] memory"}]
+    inclusive = _payout_ir(params, {"index": "i", "upper": "recipients.length", "inclusive_upper": True})
+    other_bound = _payout_ir(params, {"index": "i", "upper": "amount", "inclusive_upper": False})
+    for ir in (inclusive, other_bound):
+        out, manifest = instrument(PAYOUT_SOURCE, ir)
+        assert "ITER_ELEM" not in out
+        assert manifest[0]["elements"] == []
+
+
+def test_element_of_a_struct_array_is_not_logged():
+    ir = _payout_ir(
+        [{"name": "recipients", "type": "struct Payout.Entry[] memory"}],
+        {"index": "i", "upper": "recipients.length", "inclusive_upper": False},
+    )
+    out, _ = instrument(PAYOUT_SOURCE, ir)
+    assert "ITER_ELEM" not in out
+
+
+def test_logged_elements_are_kept_apart_from_variables():
+    lines = [
+        "[INVSOL] LOOP_ENTER L",
+        "[INVSOL] LOOP_ITER L 1",
+        "[INVSOL] ITER_ELEM L recipients[i]: 0x00000000000000000000000000000000000000aa",
+        "[INVSOL] ITER_VAR L total: 3",
+        "[INVSOL] LOOP_EXIT L 1",
+    ]
+    run = parse_lines(lines)[0]
+    assert run.iterations[0].values == {"total": "3"}
+    assert run.iterations[0].elements == {"recipients[i]": "0x00000000000000000000000000000000000000aa"}
+    assert summarise([run])["loops"][0]["observed_vars"] == ["total"]
