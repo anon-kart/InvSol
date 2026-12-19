@@ -1913,7 +1913,7 @@ def main() -> None:
             print(f"[OUT]   {label}: " + ", ".join(f"{k} {v}" for k, v in sorted(counts[key].items())))
     for found in report["violations"]:
         where = found["function"] or "contract"
-        print(f"[VI] {where}: {found['expr']} fails {found['failed']} ({found['vulnerability']})")
+        print(f"[violated] {where}: {found['expr']}   (fails {found['failed']}, {found['vulnerability']})")
     print("[TIME] " + ", ".join(f"{name} {value:.1f}s" for name, value in report["seconds"].items()))
     print(f"[DONE] Pipeline complete. Invariants → {report_path}")
 

@@ -48,6 +48,22 @@ python run_corpus.py --fuzz-runs 16 --refine 1
 `--quiet` suppresses the Foundry trace dump. `--refine N` sets how many extra
 counterexample-guided rounds to run.
 
+## Case Study A: Duplicate Payout (Appendix A, Listing 1)
+
+Contract: `case_studies/case_study_A/CaseADuplicatePayout.sol`
+
+```bash
+python run_invsol_pipeline.py case_studies/case_study_A/CaseADuplicatePayout.sol
+```
+
+Expected output:
+
+```
+[violated] distribute: \forall j : uint ; \forall k : uint ; j < k && k < i ==> recipients[j] != recipients[k]   (fails preservation, logic flaw)
+```
+
+The same recipient may be paid twice, so InvSol rejects the uniqueness invariant.
+
 ## Output
 
 Everything lands in `outputs/`: `ir.json` (loop-aware IR), `loop_traces.json`
