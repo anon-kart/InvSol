@@ -89,3 +89,17 @@ done
 | `invsol_audit/` | SMT encoding, verification, refinement |
 | `foundry2daikon/` | Solidity-to-Daikon translation layer |
 | `bench/` | Benchmark corpus and manifest |
+
+
+### RQ5: Result Calculation (Table XII)
+
+The workbook `rq5_run_matrix.xlsx` contains the property-wise
+InvSol run matrix and aggregate Trace2Inv detection counts.
+
+To reproduce the percentage calculations reported in Table XII,
+execute the following commands:
+
+```bash
+python -m pip install openpyxl
+python reproduce_table_xii.py rq5_run_matrix.xlsx
+```
