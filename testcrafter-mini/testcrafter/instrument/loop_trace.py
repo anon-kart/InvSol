@@ -11,16 +11,25 @@ MARKER = "[INVSOL]"
 ENTER_RE = re.compile(r"\[INVSOL\]\s+LOOP_ENTER\s+(\S+)")
 ITER_RE = re.compile(r"\[INVSOL\]\s+LOOP_ITER\s+(\S+)\s+(\d+)")
 EXIT_RE = re.compile(r"\[INVSOL\]\s+LOOP_EXIT\s+(\S+)\s+(\d+)")
-VAR_RE = re.compile(r"\[INVSOL\]\s+(ENTER_VAR|ITER_VAR|EXIT_VAR|ITER_IDX)\s+(\S+)\s+(\S+)\s+(.+?)\s*$")
+VAR_RE = re.compile(
+    r"\[INVSOL\]\s+(ENTER_VAR|ITER_VAR|EXIT_VAR|ITER_IDX|ITER_ELEM|CALL_BEFORE|CALL_AFTER)\s+(\S+)\s+(\S+)\s+(.+?)\s*$"
+)
 
 
 @dataclass
 class Iteration:
     index: int
     values: Dict[str, str] = field(default_factory=dict)
+    elements: Dict[str, str] = field(default_factory=dict)
+    calls: Dict[str, Dict[str, Dict[str, str]]] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
-        return {"index": self.index, "values": self.values}
+        out: Dict[str, Any] = {"index": self.index, "values": self.values}
+        if self.elements:
+            out["elements"] = self.elements
+        if self.calls:
+            out["calls"] = self.calls
+        return out
 
 
 @dataclass
@@ -126,6 +135,13 @@ def parse_lines(lines: Iterable[str]) -> List[LoopRun]:
                 run.entry[name] = value
             elif kind == "EXIT_VAR":
                 run.exit[name] = value
+            elif kind == "ITER_ELEM" and run.iterations:
+                run.iterations[-1].elements[name] = value
+            elif kind in ("CALL_BEFORE", "CALL_AFTER") and run.iterations and "/" in name:
+                site, variable = name.split("/", 1)
+                phase = "before" if kind == "CALL_BEFORE" else "after"
+                snapshot = run.iterations[-1].calls.setdefault(site, {"before": {}, "after": {}})
+                snapshot[phase][variable] = value
             elif run.iterations:
                 run.iterations[-1].values[name] = value
 

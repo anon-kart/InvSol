@@ -10,7 +10,7 @@ import logging
 import re
 
 # === SETUP LOGGER ===
-logging.basicConfig(level=logging.INFO, format="DECLS_LOG: %(message)s")
+log = logging.getLogger(__name__)
 
 
 def most_permissive_type(types: set) -> str:
@@ -28,16 +28,19 @@ def generate_decls(trace_runs: list[TraceRun]) -> tuple[str, dict]:
       - A dict mapping ppt_name -> {var_name -> type}, for use in dtrace writing
     """
 
-    logging.info("=================== START generate_decls ===================")
+    log.debug("=================== START generate_decls ===================")
 
     # 1. Track variables and their types *per PPT*
     ppt_var_types = defaultdict(lambda: defaultdict(set))  # ppt_name -> var_name -> set of types
 
-    logging.info("[STEP 1] Collecting variables and types PER PPT")
+    log.debug("[STEP 1] Collecting variables and types PER PPT")
     for run in trace_runs:
-        logging.info(f"  RUN nonce={run.invocation_nonce}")
+        log.debug(f"  RUN nonce={run.invocation_nonce}")
         for ppt in run.program_points:
-            logging.info(f"    PPT: {ppt.name}")
+            log.debug(f"    PPT: {ppt.name}")
+            # A point with no logged state still appears in the trace, so it
+            # must be declared even when it has no variables of its own.
+            ppt_var_types[ppt.name]
             for var in ppt.variables.values():
                 # Distinguish user vs user.toString properly
                 if var.name.lower() == "user":
@@ -47,27 +50,43 @@ def generate_decls(trace_runs: list[TraceRun]) -> tuple[str, dict]:
                 else:
                     var_type = var.type
                 ppt_var_types[ppt.name][var.name].add(var_type)
-                logging.info(f"      VAR: {var.name}   TYPE SEEN: {var_type}")
+                log.debug(f"      VAR: {var.name}   TYPE SEEN: {var_type}")
 
-    logging.info("\n[INFO] Collected raw types PER PPT:")
+    log.debug("\n[INFO] Collected raw types PER PPT:")
     for ppt_name, var_map in sorted(ppt_var_types.items()):
-        logging.info(f"  - {ppt_name}")
+        log.debug(f"  - {ppt_name}")
         for var_name, types in sorted(var_map.items()):
-            logging.info(f"      * {var_name}: {sorted(types)}")
+            log.debug(f"      * {var_name}: {sorted(types)}")
 
     # 2. Resolve most-permissive type for each variable IN ITS PPT
     ppt_declared_vars = {}
-    logging.info("\n[STEP 2] Resolving most-permissive types PER PPT")
+    log.debug("\n[STEP 2] Resolving most-permissive types PER PPT")
     for ppt_name, var_map in ppt_var_types.items():
         ppt_declared_vars[ppt_name] = {}
-        logging.info(f"  PPT: {ppt_name}")
+        log.debug(f"  PPT: {ppt_name}")
         for var_name, types in var_map.items():
             chosen = most_permissive_type(types)
             ppt_declared_vars[ppt_name][var_name] = chosen
-            logging.info(f"    - {var_name}: chosen_type={chosen}")
+            log.debug(f"    - {var_name}: chosen_type={chosen}")
+
+    # Daikon pairs each variable of an entry point with the same variable at
+    # every exit of that function, so an entry may only declare variables that
+    # every exit declares too. A variable the probe recorded on entry but not
+    # on some exit, such as an element the call removed, is left out on entry.
+    for ppt_name, declared in ppt_declared_vars.items():
+        if not ppt_name.endswith(":::ENTER"):
+            continue
+        prefix = ppt_name[: -len("ENTER")]
+        exits = [
+            names for other, names in ppt_declared_vars.items()
+            if other.startswith(prefix) and re.search(r":::EXIT\d*$", other)
+        ]
+        for var_name in list(declared):
+            if any(var_name not in names for names in exits):
+                del declared[var_name]
 
     # 3. Emit .decls content
-    logging.info("\n[STEP 3] Writing .decls text")
+    log.debug("\n[STEP 3] Writing .decls text")
     lines = []
     lines.append("decl-version 2.0")
     lines.append("var-comparability none")
@@ -117,8 +136,12 @@ def generate_decls(trace_runs: list[TraceRun]) -> tuple[str, dict]:
                 lines.append(f"variable {var_name}")
                 lines.append("  var-kind variable")
                 if var_type == "int":
-                    lines.append("  dec-type long")
-                    lines.append("  rep-type int")
+                    # Daikon's int is a 64-bit long, which cannot hold token
+                    # amounts. A double keeps the order of large values; any
+                    # equality it suggests on them is checked again later
+                    # against the exact recorded values or by the solver.
+                    lines.append("  dec-type uint256")
+                    lines.append("  rep-type double")
                 elif var_type == "hashcode":
                     # A rep-type of hashcode is a reference, so the declared
                     # type has to be a class name rather than a string.
@@ -131,5 +154,5 @@ def generate_decls(trace_runs: list[TraceRun]) -> tuple[str, dict]:
 
         lines.append("")  # Blank line between ppts
 
-    logging.info("\n=================== END generate_decls ===================")
+    log.debug("\n=================== END generate_decls ===================")
     return "\n".join(lines), ppt_declared_vars

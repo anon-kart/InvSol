@@ -59,6 +59,9 @@ def flatten(snapshot: Any) -> Dict[str, str]:
     for name, value in (getattr(snapshot, "values", None) or {}).items():
         flat[name] = str(value)
 
+    for name, value in (getattr(snapshot, "addresses", None) or {}).items():
+        flat[name] = str(value)
+
     for name, entries in (getattr(snapshot, "elements", None) or {}).items():
         flat.setdefault(f"{name}_length", str(len(entries)))
         for index in sorted(entries):
@@ -71,7 +74,7 @@ def flatten(snapshot: Any) -> Dict[str, str]:
     return flat
 
 
-def _point(contract: str, function: str, phase: str, snapshot: Any) -> ProgramPoint:
+def _point(contract: str, function: str, phase: str, snapshot: Any, args: Optional[Dict[str, str]] = None) -> ProgramPoint:
     suffix = ":::ENTER" if phase == "enter" else ":::EXIT1"
     point = ProgramPoint(
         name=f"{contract}.{function}(){suffix}",
@@ -79,12 +82,18 @@ def _point(contract: str, function: str, phase: str, snapshot: Any) -> ProgramPo
     )
     for name, value in flatten(snapshot).items():
         _add(point, name, value)
+    for name, value in (args or {}).items():
+        _add(point, name, value)
     return point
 
 
 def to_trace_runs(calls: List[Any], contract: str) -> List[TraceRun]:
     """
     One call becomes one run with an entry and an exit point.
+
+    The arguments recorded at entry are declared at both points, as Daikon
+    does for Java parameters, so a relation between the final state and an
+    argument shows up at the exit.
 
     Daikon pairs an exit with its entry by invocation nonce, so a call whose
     exit was never observed is dropped rather than paired with the wrong entry.
@@ -98,8 +107,8 @@ def to_trace_runs(calls: List[Any], contract: str) -> List[TraceRun]:
             TraceRun(
                 invocation_nonce=nonce,
                 program_points=[
-                    _point(contract, function, "enter", call.pre),
-                    _point(contract, function, "exit", call.post),
+                    _point(contract, function, "enter", call.pre, getattr(call.pre, "args", None)),
+                    _point(contract, function, "exit", call.post, getattr(call.pre, "args", None)),
                 ],
             )
         )

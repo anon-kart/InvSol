@@ -102,7 +102,7 @@ def test_scalars_arrays_and_mapping_keys_are_all_logged():
 
     assert '"[INVSOL] VAR deposit total", uint256(total)' in out
     assert '"[INVSOL] VAR deposit holders_length", holders.length' in out
-    assert '"[INVSOL] ELEM deposit holders", _p, holders[_p]' in out
+    assert '"[INVSOL] ELEM deposit holders", _p0_0, holders[_p0_0]' in out
     assert '"[INVSOL] KEY deposit balances", msg.sender' in out
 
 
@@ -195,8 +195,8 @@ def test_a_nested_array_logs_only_its_length():
     out, _ = instrument(GRID_SOURCE, grid_ir())
 
     assert '"[INVSOL] VAR touch cells_length", cells.length' in out
-    # cells[_p] is a uint256[], so casting it to uint256 would not compile.
-    assert "uint256(cells[_p])" not in out
+    # cells[_p0_0] is a uint256[], so casting it to uint256 would not compile.
+    assert "uint256(cells[_p0_0])" not in out
     assert "[INVSOL] ELEM touch cells" not in out
 
 
@@ -258,7 +258,7 @@ def test_bytes32_is_widened_so_console_log_has_an_overload():
 
 def test_a_bytes32_array_logs_widened_elements():
     out, _ = instrument(HASH_SOURCE, hash_ir())
-    assert "uint256(nodes[_p])" in out
+    assert "uint256(nodes[_p0_0])" in out
 
 
 VESTING_SOURCE = """// SPDX-License-Identifier: MIT
@@ -315,6 +315,10 @@ def vesting_ir():
                     "name": "grant",
                     "visibility": "external",
                     "mutability": "nonpayable",
+                    "params": [
+                        {"name": "account", "type": "address"},
+                        {"name": "amount", "type": "uint256"},
+                    ],
                     "body_src": f"{start}:{end - start}:0",
                     "return_srcs": [],
                     "storage_writes": [
@@ -406,16 +410,80 @@ def test_a_key_the_contract_stores_is_walked():
     # owed[beneficiaries[i]] is written inside a loop, so the key expression
     # is not in scope at the function boundary. The array holding the keys is.
     out, _ = instrument(ESCROW_SOURCE, escrow_ir())
-    assert "for (uint256 _m = 0; _m < beneficiaries.length && _m < 8; _m++)" in out
-    assert '"[INVSOL] KEY release owed", beneficiaries[_m]' in out
+    assert "for (uint256 _m0_0 = 0; _m0_0 < beneficiaries.length && _m0_0 < 8; _m0_0++)" in out
+    assert '"[INVSOL] KEY release owed", beneficiaries[_m0_0]' in out
 
 
 def test_only_an_array_matching_the_key_type_is_used():
-    # amounts is uint256[], so owed[amounts[_m]] would not type-check.
+    # amounts is uint256[], so owed[amounts[_m0_0]] would not type-check.
     out, _ = instrument(ESCROW_SOURCE, escrow_ir())
-    assert "owed[amounts[_m]]" not in out
+    assert "owed[amounts[_m0_0]]" not in out
 
 
 def test_walking_keys_keeps_braces_balanced():
     out, _ = instrument(ESCROW_SOURCE, escrow_ir())
     assert out.count("{") == out.count("}")
+
+
+def test_bytes32_keys_are_logged_as_numbers_but_indexed_as_written():
+    source = (
+        "contract V {\n"
+        "    mapping(bytes32 => uint256) public owed;\n"
+        "    function pay(bytes32 id) external {\n"
+        "        owed[id] = 1;\n"
+        "    }\n"
+        "}\n"
+    )
+    start = source.index("{", source.index("function pay"))
+    end = source.index("owed[id] = 1;") + len("owed[id] = 1;\n    }")
+    ir = {
+        "contract": {
+            "name": "V",
+            "state": {"variables": [], "mappings": [{"name": "owed", "key": "bytes32", "value": "uint256"}]},
+            "functions": [
+                {
+                    "name": "pay",
+                    "visibility": "external",
+                    "mutability": "nonpayable",
+                    "params": [{"name": "id", "type": "bytes32"}],
+                    "body_src": f"{start}:{end - start}:0",
+                    "return_srcs": [],
+                    "storage_writes": [{"var": "owed", "key": "id"}],
+                }
+            ],
+        }
+    }
+    out, _ = instrument(source, ir)
+    assert '"[INVSOL] KEY pay owed", uint256(id), uint256(owed[id]));' in out
+
+
+def test_arguments_and_caller_are_logged_at_entry_only():
+    shortcut = dict(SHORTCUT, params=[{"name": "x", "type": "uint256"}, {"name": "flag", "type": "bool"}])
+    out, _ = instrument(SOURCE, ir_with([shortcut]))
+    assert out.count('console.log("[INVSOL] ARG shortcut x", uint256(x));') == 1
+    assert out.count('console.log("[INVSOL] ARG shortcut msg_sender", msg.sender);') == 1
+    assert "ARG shortcut flag" not in out
+    assert out.index("ARG shortcut x") < out.index("STATE_EXIT shortcut")
+
+
+def test_arguments_and_address_state_are_parsed():
+    from testcrafter.instrument.state_trace import parse_lines
+
+    lines = [
+        "[INVSOL] STATE_ENTER transferOwnership",
+        "[INVSOL] VAR transferOwnership owner 0x00000000000000000000000000000000000000AA",
+        "[INVSOL] VAR transferOwnership total 7",
+        "[INVSOL] ARG transferOwnership newOwner 0x00000000000000000000000000000000000000bb",
+        "[INVSOL] ARG transferOwnership msg_sender 0x00000000000000000000000000000000000000aa",
+        "[INVSOL] STATE_EXIT transferOwnership",
+        "[INVSOL] VAR transferOwnership owner 0x00000000000000000000000000000000000000bb",
+        "[INVSOL] VAR transferOwnership total 7",
+    ]
+    call = parse_lines(lines)[0]
+    assert call.pre.values == {"total": 7}
+    assert call.pre.addresses == {"owner": "0x00000000000000000000000000000000000000aa"}
+    assert call.pre.args == {
+        "newOwner": "0x00000000000000000000000000000000000000bb",
+        "msg_sender": "0x00000000000000000000000000000000000000aa",
+    }
+    assert call.post.addresses == {"owner": "0x00000000000000000000000000000000000000bb"}

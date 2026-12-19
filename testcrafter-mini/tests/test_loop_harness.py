@@ -123,6 +123,27 @@ class TestHarnessEmission:
     def test_constructor_arguments_are_supplied(self):
         assert "new Bank(10);" in self._harness()
 
+    def test_empty_recorded_arguments_fall_back_to_literal_arguments(self):
+        out = generate_loop_harness(
+            model_with([CTOR, STAKE, ACCRUE, OWNER_GETTER], deps=OWNER_DEP),
+            contract_name="Bank",
+            import_path="src/Bank.sol",
+            deploy_args="",
+        )
+        assert "new Bank(10);" in out
+        assert "creationCode" not in out
+
+    def test_struct_constructor_deploys_from_creation_code(self):
+        ctor = {**CTOR, "params": [{"name": "config", "type": "struct Bank.Config memory"}]}
+        out = generate_loop_harness(
+            model_with([ctor, STAKE, ACCRUE, OWNER_GETTER], deps=OWNER_DEP),
+            contract_name="Bank",
+            import_path="src/Bank.sol",
+            deploy_args="",
+        )
+        assert 'abi.encodePacked(type(Bank).creationCode, hex"");' in out
+        assert "new Bank(" not in out
+
     def test_seed_call_precedes_the_target_call(self):
         out = self._harness()
         assert out.index("uut.stake(") < out.index("uut.accrueAll(")
@@ -181,3 +202,15 @@ class TestHarnessEmission:
             model_with([CTOR, STAKE]), contract_name="Bank", import_path="src/Bank.sol"
         )
         assert "function test_noLoops()" in out
+
+
+def test_priority_functions_get_more_runs_through_inline_config():
+    out = generate_loop_harness(
+        model_with([CTOR, STAKE, ACCRUE, OWNER_GETTER], deps=OWNER_DEP),
+        contract_name="Bank",
+        import_path="src/Bank.sol",
+        fuzz_runs={"accrueAll": 256},
+    )
+    marker = "    /// forge-config: default.fuzz.runs = 256\n    function testFuzz_accrueAll("
+    assert marker in out
+    assert out.count("forge-config") == 1

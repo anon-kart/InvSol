@@ -433,6 +433,60 @@ def dedupe(relations: Iterable[Relation]) -> List[Relation]:
     return sorted(seen.values(), key=lambda r: (r.loop_id, r.scope, r.expr))
 
 
+ELEMENT_LABEL = re.compile(r"^([A-Za-z_]\w*)\[([A-Za-z_]\w*)\]$")
+
+
+def distinct_relations(loop: Dict[str, Any], observation: LoopObservation) -> List[Relation]:
+    """
+    Uniqueness of the elements a loop has processed so far.
+
+    When the probe records a[i] at every iteration and, in every run, no value
+    repeats, the loop is taken to rely on a holding distinct entries:
+    forall j < k < i, a[j] != a[k]. A loop that pays or credits a[i] is only
+    correct under this assumption, and the auditor shows whether the code
+    enforces it. At least one run must have reached two iterations, or there
+    is nothing to compare.
+    """
+    index = str((loop.get("bounds") or {}).get("index") or "")
+    labels: Set[str] = set()
+    for run in observation.runs:
+        for it in run.get("iterations") or []:
+            labels |= set(it.get("elements") or {})
+    out: List[Relation] = []
+    for label in sorted(labels):
+        match = ELEMENT_LABEL.match(label)
+        if not match or match.group(2) != index:
+            continue
+        array = match.group(1)
+        longest = 0
+        repeated = False
+        for run in observation.runs:
+            seen = [
+                (it.get("elements") or {}).get(label)
+                for it in run.get("iterations") or []
+            ]
+            seen = [str(v).lower() for v in seen if v is not None]
+            longest = max(longest, len(seen))
+            repeated = repeated or len(set(seen)) < len(seen)
+        if repeated or longest < 2:
+            continue
+        first, second = ("j", "k") if index not in ("j", "k") else ("p", "q")
+        out.append(
+            Relation(
+                expr=(
+                    f"\\forall {first} : uint ; \\forall {second} : uint ; "
+                    f"{first} < {second} && {second} < {index} ==> {array}[{first}] != {array}[{second}]"
+                ),
+                scope="loop",
+                origin="trace",
+                support=longest,
+                loop_id=observation.loop_id,
+                note="no element read by the loop repeated within a run",
+            )
+        )
+    return out
+
+
 def derive_for_loop(
     loop: Dict[str, Any],
     observation: Optional[LoopObservation],
@@ -444,6 +498,7 @@ def derive_for_loop(
         indices = set(body.get("indices") or [])
         relations += relations_from_traces(observation, skip_caps_for=indices)
         relations = _drop_unreset_counter_bounds(loop, observation, relations)
+        relations += distinct_relations(loop, observation)
 
     relations = dedupe(relations)
 
@@ -451,7 +506,67 @@ def derive_for_loop(
     # survived, so they inherit their evidence rather than adding claims.
     relations += quantified_relations(loop, elements)
     relations += conjunctive_relations(loop, relations)
-    return dedupe(relations)
+    relations = dedupe(relations)
+    if observation is not None:
+        relations, _ = call_context_filter(loop, observation, relations)
+    return relations
+
+
+REENTRANT_KINDS = ("external", "low_level", "delegatecall")
+
+
+def changed_across_calls(loop: Dict[str, Any], observation: LoopObservation) -> Set[str]:
+    """
+    State variables that changed while a call in the loop held control.
+
+    The probe snapshots storage just before and just after each call. A
+    variable the calling statement assigns itself, as total += c.get() does,
+    is expected to differ and is not counted. Any other difference means the
+    callee, or code it called back into, wrote this contract's storage.
+    """
+    sites = (loop.get("body_summary") or {}).get("call_sites") or []
+    changed: Set[str] = set()
+    for run in observation.runs:
+        for it in run.get("iterations") or []:
+            for site, snapshot in (it.get("calls") or {}).items():
+                own: Set[str] = set()
+                if str(site).isdigit() and int(site) < len(sites):
+                    own = set(sites[int(site)].get("assigns") or [])
+                before = snapshot.get("before") or {}
+                after = snapshot.get("after") or {}
+                for name in set(before) & set(after):
+                    if name not in own and str(before[name]) != str(after[name]):
+                        changed.add(name)
+    return changed
+
+
+def call_context_filter(
+    loop: Dict[str, Any],
+    observation: LoopObservation,
+    relations: List[Relation],
+) -> Tuple[List[Relation], List[Relation]]:
+    """
+    Call-context analysis for loops that make external calls.
+
+    The analyzer marks each call by kind: a plain CALL to another contract or
+    a low-level call, which can re-enter, a DELEGATECALL, which runs foreign
+    code on this contract's storage, and transfer() or send(), whose gas
+    stipend is too small to re-enter, or a STATICCALL, which cannot write.
+    For loops with a call of the first kinds, a relation that mentions a state
+    variable seen changing across one of those calls is dropped, since
+    re-entrant activity can invalidate it between iterations. The dropped
+    relations are returned so the caller can report them.
+    """
+    sites = (loop.get("body_summary") or {}).get("call_sites") or []
+    if not any(set(site.get("kinds") or []) & set(REENTRANT_KINDS) for site in sites):
+        return relations, []
+    changed = changed_across_calls(loop, observation)
+    if not changed:
+        return relations, []
+    pattern = re.compile(r"\b(" + "|".join(sorted(map(re.escape, changed))) + r")\b")
+    kept = [r for r in relations if not pattern.search(r.expr)]
+    dropped = [r for r in relations if pattern.search(r.expr)]
+    return kept, dropped
 
 
 def _drop_unreset_counter_bounds(

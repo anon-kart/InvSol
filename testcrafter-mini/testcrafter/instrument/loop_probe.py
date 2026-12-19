@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from .legacy_solidity import LEGACY_IMPORT_LINE, needs_legacy_console
+
 MARKER = "[INVSOL]"
 COUNTER_PREFIX = "__invsol_it"
 
@@ -32,6 +34,8 @@ class LoopProbe:
     counter: str
     index_vars: List[str] = field(default_factory=list)
     watched: List[Tuple[str, str]] = field(default_factory=list)
+    elements: List[Tuple[str, str]] = field(default_factory=list)
+    call_sites: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -43,6 +47,8 @@ class LoopProbe:
             "counter": self.counter,
             "index_vars": self.index_vars,
             "watched": [{"name": n, "type": t} for n, t in self.watched],
+            "elements": [{"name": n, "type": t} for n, t in self.elements],
+            "call_sites": self.call_sites,
         }
 
 
@@ -150,6 +156,47 @@ def _watched_for(loop: Dict[str, Any], exclude_declared: bool) -> List[Tuple[str
     return out
 
 
+ARRAY_TYPE = re.compile(r"^(?P<element>.+?)\s*\[\d*\]$")
+LOCATION = re.compile(r"\b(memory|storage|calldata|pointer|ref)\b")
+PLAIN_NAME = re.compile(r"^[A-Za-z_]\w*$")
+
+
+def _element_type(sol_type: str) -> Optional[str]:
+    text = " ".join(LOCATION.sub(" ", sol_type or "").split())
+    match = ARRAY_TYPE.match(text)
+    if not match:
+        return None
+    element = match.group("element").strip()
+    return element if _is_loggable(element) else None
+
+
+def _element_reads(loop: Dict[str, Any]) -> List[Tuple[str, str]]:
+    """
+    The array element a loop reads at its counter, when reading it is safe.
+
+    For a loop guarded by i < a.length, a[i] is in range at the top of the
+    body, so logging it there cannot revert. Recording it at every iteration
+    is what lets inference see how elements of different iterations relate,
+    for example that no two of them are equal. Only arrays whose declared
+    element type can be logged directly are probed, and only for loops that
+    test their guard before the body runs.
+    """
+    if loop.get("type") not in ("for", "while"):
+        return []
+    bounds = loop.get("bounds") or {}
+    index = bounds.get("index") or ""
+    upper = re.sub(r"\s+", "", str(bounds.get("upper") or ""))
+    if not index or bounds.get("inclusive_upper") or not upper.endswith(".length"):
+        return []
+    array = upper[: -len(".length")]
+    if not PLAIN_NAME.match(array) or not PLAIN_NAME.match(index):
+        return []
+    element = _element_type((loop.get("_types") or {}).get(array, ""))
+    if element is None:
+        return []
+    return [(f"{array}[{index}]", element)]
+
+
 def _index_vars(loop: Dict[str, Any]) -> List[str]:
     body = loop.get("body_summary") or {}
     types: Dict[str, str] = dict(body.get("carried_types") or {})
@@ -175,6 +222,8 @@ def _iter_block(probe: LoopProbe, indent: str) -> str:
         )
     for name, sol_type in probe.watched:
         lines.append(_log_call(f"{MARKER} ITER_VAR {probe.loop_id} {name}", name, sol_type))
+    for name, sol_type in probe.elements:
+        lines.append(_log_call(f"{MARKER} ITER_ELEM {probe.loop_id} {name}", name, sol_type))
     return f"\n{indent}".join(lines)
 
 
@@ -213,12 +262,29 @@ def _span_with_terminator(source: str, start: int, length: int) -> int:
 def _loops_from_ir(ir: Dict[str, Any]) -> List[Dict[str, Any]]:
     contract = ir.get("contract") or {}
     name = contract.get("name") or ""
+    state_types = {
+        v.get("name"): v.get("type") or ""
+        for v in (contract.get("state") or {}).get("variables") or []
+        if v.get("name")
+    }
+    state_scalars = [(name, t) for name, t in state_types.items() if name and _is_loggable(t)]
+    access = contract.get("state_access") or {}
     out: List[Dict[str, Any]] = []
     for fn in contract.get("functions") or []:
+        visible = access.get(fn.get("contract") or name)
+        if visible is not None:
+            allowed = set(visible)
+            fn_state = {k: v for k, v in state_types.items() if k in allowed}
+        else:
+            fn_state = dict(state_types)
+        types = dict(fn_state)
+        types.update({p.get("name"): p.get("type") or "" for p in fn.get("params") or [] if p.get("name")})
         for lp in fn.get("loops") or []:
             record = dict(lp)
             record["_contract"] = name
             record["_function"] = fn.get("name") or ""
+            record["_types"] = types
+            record["_state_scalars"] = [(n, t) for n, t in state_scalars if n in fn_state]
             out.append(record)
     return out
 
@@ -252,6 +318,7 @@ def build_edits(source: str, loops: List[Dict[str, Any]]) -> Tuple[List[Edit], L
             counter=f"{COUNTER_PREFIX}_{k}",
             index_vars=_index_vars(loop),
             watched=_watched_for(loop, exclude_declared=True),
+            elements=_element_reads(loop),
         )
         probes.append(probe)
 
@@ -281,6 +348,10 @@ def build_edits(source: str, loops: List[Dict[str, Any]]) -> Tuple[List[Edit], L
             edits.append(Edit(body_start, body_len, wrapped))
             loop_len = max(loop_len, body_start + body_len - loop_start)
 
+        site_edits = _call_site_edits(source, index, loop, probe.loop_id)
+        probe.call_sites = len(site_edits) // 2
+        edits.extend(site_edits)
+
         loop_end = loop_start + loop_len
         exit_text = _exit_block(probe, outer_indent)
         edits.append(Edit(loop_end, 0, f"\n{outer_indent}{exit_text}"))
@@ -289,21 +360,70 @@ def build_edits(source: str, loops: List[Dict[str, Any]]) -> Tuple[List[Edit], L
     return edits, probes
 
 
+def _call_snapshot(loop_id: str, site: int, phase: str, state: List[Tuple[str, str]]) -> List[str]:
+    return [_log_call(f"{MARKER} {phase} {loop_id} {site}/{name}", name, t) for name, t in state]
+
+
+def _call_site_edits(source: str, index: "SourceIndex", loop: Dict[str, Any], loop_id: str) -> List[Edit]:
+    """
+    Storage snapshots on either side of each external call in a loop body.
+
+    The trace then shows whether any state variable changed while control was
+    with the callee, which is how a re-entrant call shows up in an execution.
+    Only statements that sit directly in a block are wrapped, so the snapshots
+    run exactly when the call does.
+    """
+    state = list(loop.get("_state_scalars") or [])
+    sites = (loop.get("body_summary") or {}).get("call_sites") or []
+    if not state or not sites or not loop.get("body_is_block"):
+        return []
+    edits: List[Edit] = []
+    for k, site in enumerate(sites):
+        span = _parse_src(str(site.get("src") or ""))
+        if span is None:
+            continue
+        start, length = index.span(*span)
+        end = start + length
+        semicolon = source.find(";", end)
+        if semicolon == -1 or source[end:semicolon].strip():
+            continue
+        indent = _indent_at(source, start)
+        before = _call_snapshot(loop_id, k, "CALL_BEFORE", state)
+        after = _call_snapshot(loop_id, k, "CALL_AFTER", state)
+        edits.append(Edit(start, 0, f"\n{indent}".join(before) + f"\n{indent}"))
+        edits.append(Edit(semicolon + 1, 0, f"\n{indent}" + f"\n{indent}".join(after)))
+    return edits
+
+
 def apply_edits(source: str, edits: List[Edit]) -> str:
+    """
+    Apply edits from the end of the file backwards.
+
+    Where a rewrite and an insertion start at the same position, the rewrite
+    is applied first, so the inserted text lands in front of the rewritten
+    text rather than inside the span the rewrite replaces.
+    """
     out = source
-    for edit in sorted(edits, key=lambda e: e.offset, reverse=True):
+    for edit in sorted(edits, key=lambda e: (e.offset, e.length), reverse=True):
         out = out[: edit.offset] + edit.text + out[edit.offset + edit.length :]
     return out
 
 
 def add_console_import(source: str) -> str:
-    if "forge-std/console.sol" in source:
+    """
+    Import the console library the probes call.
+
+    A contract that cannot be compiled with Solidity 0.8.13 or later imports a
+    local copy written for older compilers instead of forge-std's.
+    """
+    line = LEGACY_IMPORT_LINE if needs_legacy_console(source) else IMPORT_LINE
+    if line in source:
         return source
     match = PRAGMA_RE.search(source)
     if not match:
-        return IMPORT_LINE + "\n" + source
+        return line + "\n" + source
     end = match.end()
-    return source[:end] + "\n" + IMPORT_LINE + source[end:]
+    return source[:end] + "\n" + line + source[end:]
 
 
 def instrument(source: str, ir: Dict[str, Any]) -> Tuple[str, List[Dict[str, Any]]]:

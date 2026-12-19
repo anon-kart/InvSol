@@ -446,6 +446,7 @@ def analyze_loop_body(loop_node: Dict[str, Any], state_index: Dict[str, str]) ->
     all_calls = everything["calls"]
 
     return {
+        "call_sites": _call_sites(body, state_index),
         "accumulator_facts": direct["accumulators"],
         "nested_accumulator_facts": inherited,
         "writes": writes,
@@ -514,6 +515,78 @@ def source_offset(node: Dict[str, Any]) -> int:
         return int(head)
     except ValueError:
         return 0
+
+
+CALL_STATEMENTS = ("ExpressionStatement", "VariableDeclarationStatement")
+
+
+def _call_sites(body: Any, state_index: Dict[str, str]) -> List[Dict[str, Any]]:
+    """
+    Statements in this loop that hand control to another account.
+
+    Each site keeps the call's kind, which tells a plain CALL apart from a
+    DELEGATECALL, a STATICCALL or a transfer() with its gas stipend, the
+    statement's source range so the probe can snapshot storage on either
+    side, and the state variables the statement assigns itself. A change to
+    one of those across the call is the statement's own effect, not the
+    callee's.
+    """
+    sites: List[Dict[str, Any]] = []
+    for stmt in _block_statements(body):
+        if stmt.get("nodeType") in CALL_STATEMENTS:
+            calls = [classify_call(fc) for fc in find_by_type(stmt, "FunctionCall")]
+            calls = [c for c in calls if c.get("external")]
+            if not calls or not stmt.get("src"):
+                continue
+            assigned = sorted(
+                {
+                    target["var"]
+                    for assign in find_by_type(stmt, "Assignment")
+                    for target in [_describe_target(assign.get("leftHandSide") or {}, state_index)]
+                    if target["var"] and target["scope"] == "state"
+                }
+            )
+            sites.append(
+                {
+                    "src": stmt["src"],
+                    "kinds": sorted({c["kind"] for c in calls}),
+                    "callees": sorted({c["callee"] for c in calls if c.get("callee")}),
+                    "assigns": assigned,
+                }
+            )
+    sites.sort(key=lambda site: int(str(site["src"]).split(":")[0]))
+    return sites
+
+
+def _block_statements(body: Any) -> List[Dict[str, Any]]:
+    """
+    Statements that sit directly in a block of the loop body.
+
+    Only these can have a probe placed before and after them without changing
+    what the code does; a statement that is the whole branch of a brace-less
+    if would lose its guard. Nested loops are left to their own probes.
+    """
+    out: List[Dict[str, Any]] = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, list):
+            for item in node:
+                walk(item)
+            return
+        if not isinstance(node, dict):
+            return
+        if node.get("nodeType") in LOOP_NODE_TYPES:
+            return
+        if node.get("nodeType") in ("Block", "UncheckedBlock"):
+            for stmt in node.get("statements") or []:
+                if isinstance(stmt, dict):
+                    out.append(stmt)
+        for value in node.values():
+            if isinstance(value, (dict, list)):
+                walk(value)
+
+    walk(body)
+    return out
 
 
 def _find_direct(root: Any, node_type: str) -> List[Dict[str, Any]]:

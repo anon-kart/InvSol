@@ -158,7 +158,14 @@ def _alias_map(aliases: List[Dict[str, Any]]) -> Dict[str, Any]:
     return out
 
 
-def build_loop_model(loop: Dict[str, Any]) -> LoopModel:
+def build_loop_model(loop: Dict[str, Any], checked: bool = True) -> LoopModel:
+    """
+    Build the symbolic model of one loop.
+
+    `checked` is False for contracts compiled with Solidity before 0.8, where
+    every addition, subtraction and multiplication wraps silently instead of
+    reverting, so the whole loop is modelled with bit-vectors.
+    """
     bounds = loop.get("bounds") or {}
     body = loop.get("body_summary") or {}
 
@@ -169,7 +176,7 @@ def build_loop_model(loop: Dict[str, Any]) -> LoopModel:
         upper=str(bounds.get("upper") or ""),
         inclusive_upper=bool(bounds.get("inclusive_upper")),
         direction=str(loop.get("index_direction") or body.get("index_direction") or "increasing"),
-        wraps=bool(body.get("has_unchecked")),
+        wraps=bool(body.get("has_unchecked")) or not checked,
         aliases=_alias_map(body.get("storage_aliases") or []),
     )
 
@@ -194,7 +201,15 @@ def build_loop_model(loop: Dict[str, Any]) -> LoopModel:
         model.state.add(var)
         container = (fact.get("source") or {}).get("container")
         base = (fact.get("source") or {}).get("base") or ""
-        if op == "+=" and container in {"array", "mapping"} and base:
+        index = str((fact.get("source") or {}).get("index") or "").strip()
+        if not index and base:
+            match = re.fullmatch(rf"{re.escape(base)}\[(.+)\]", source.strip())
+            index = match.group(1).strip() if match else ""
+        # Each element is consumed from the remaining total once only when the
+        # loop index itself selects it. A lookup through another container,
+        # as in shares[payees[i]], can visit one entry twice.
+        direct = bool(model.index) and index == model.index
+        if op == "+=" and container in {"array", "mapping"} and base and direct:
             model.aggregates[var] = base
         if fact.get("scope") == "local" or fact.get("kind") in {"sum", "count"}:
             model.initial.setdefault(var, "0")
@@ -724,9 +739,13 @@ def _mentions_written_state(symbol: str, writes: Set[str]) -> bool:
     treating an unaffected symbol as affected costs an unknown while the
     reverse would claim an invariant the function can actually break.
     """
-    parts = set(re.split(r"[^A-Za-z0-9]+", symbol))
-    parts.discard("")
-    return bool(parts & writes)
+    # Names commonly start with an underscore (_balances, _totalSupply), so
+    # the name itself, underscore included, is matched as a whole component
+    # rather than splitting on underscores and losing it.
+    return any(
+        symbol == name or re.search(rf"(?:^|_){re.escape(name)}(?:_|$)", symbol)
+        for name in writes
+    )
 
 
 def build_function_condition(

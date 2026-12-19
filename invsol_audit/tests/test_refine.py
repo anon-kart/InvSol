@@ -123,17 +123,51 @@ class TestReplayTests:
 
 class TestConvergence:
     def test_progress_means_another_round(self):
-        assert has_converged([RoundSummary(1, 61, 23, 38, 4)]) is False
+        assert has_converged([RoundSummary(1, 61, 23, 38, 4, new_counterexamples=5)]) is False
 
     def test_no_refutations_stops(self):
         assert has_converged([RoundSummary(1, 61, 61, 0, 0)]) is True
 
     def test_no_new_seeds_stops(self):
-        assert has_converged([RoundSummary(1, 61, 50, 11, 0)]) is True
+        assert has_converged([RoundSummary(1, 61, 50, 11, 0, new_counterexamples=3)]) is True
 
-    def test_repeated_outcome_stops(self):
-        history = [RoundSummary(1, 61, 60, 1, 1), RoundSummary(2, 61, 60, 1, 1)]
-        assert has_converged(history) is True
+    def test_only_old_counterexamples_stops(self):
+        assert has_converged([RoundSummary(2, 61, 60, 1, 1, new_counterexamples=0)]) is True
+
+    def test_same_counts_with_new_counterexamples_continue(self):
+        history = [
+            RoundSummary(1, 61, 60, 1, 1, new_counterexamples=1),
+            RoundSummary(2, 61, 60, 1, 1, new_counterexamples=1),
+        ]
+        assert has_converged(history) is False
 
     def test_empty_history_does_not_stop(self):
         assert has_converged([]) is False
+
+
+class TestTargets:
+    def test_functions_fields_and_branches_are_marked(self):
+        from invsol_audit.refine import fuzz_targets
+
+        source = b"contract C {\n  function a() public {\n    if (x > 1) { y = 2; }\n  }\n  function b() public { x = 3; }\n}\n"
+        a_start = source.index(b"function a")
+        b_start = source.index(b"function b")
+        ir = {
+            "contract": {
+                "state": {"variables": [{"name": "x"}, {"name": "y"}]},
+                "functions": [
+                    {"name": "a", "src": f"{a_start}:{b_start - a_start}:0", "writes": ["y"], "loops": []},
+                    {"name": "b", "src": f"{b_start}:30:0", "writes": ["x"], "loops": []},
+                ],
+            }
+        }
+        refuted = Verdict(
+            loop_id="a::post",
+            invariant="x <= 1",
+            status="refuted",
+            counterexample={"path_predicates": "line 3: x > 1 is true"},
+        )
+        found = fuzz_targets([refuted], ir, source)
+        assert found["fields"] == ["x"]
+        assert found["branches"] == ["line 3: x > 1 is true"]
+        assert found["functions"] == {"a": 2, "b": 1}

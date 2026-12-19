@@ -392,3 +392,60 @@ class TestWhileAndContainers:
         loop = for_loop(8, "i", ident("n"), [stmt(call)])
         roles = analyze_loop_body(loop, {"numbers": "uint256[]"})
         assert [(w["var"], w["op"]) for w in roles["array_update_facts"]] == [("numbers", "push")]
+
+
+def test_call_sites_record_kind_range_and_own_writes():
+    import json
+    from pathlib import Path
+
+    fixtures = Path(__file__).parent / "fixtures"
+    source = (fixtures / "Calls.sol").read_text()
+    ast = json.loads((fixtures / "ast_Calls.json").read_text())
+
+    def first_loop(node):
+        if isinstance(node, dict):
+            if node.get("nodeType") == "ForStatement":
+                return node
+            node = list(node.values())
+        if isinstance(node, list):
+            for item in node:
+                found = first_loop(item)
+                if found:
+                    return found
+        return None
+
+    sites = analyze_loop_body(first_loop(ast), {"total": "uint256"})["call_sites"]
+
+    def text(site):
+        start, length, _ = map(int, site["src"].split(":"))
+        return source[start:start + length]
+
+    assert [(text(s), s["kinds"], s["assigns"]) for s in sites] == [
+        ("payable(a[i]).transfer(1)", ["transfer"], []),
+        ('(bool ok, ) = a[i].call("")', ["low_level"], []),
+        ("total += Calls(a[i]).total()", ["external"], ["total"]),
+    ]
+
+
+def test_loop_summary_in_the_ir_carries_the_call_sites():
+    import json
+    from pathlib import Path
+
+    from invsol_ast.ast.extractor_effects import summarize_loop_body
+
+    ast = json.loads((Path(__file__).parent / "fixtures" / "ast_Calls.json").read_text())
+
+    def first_loop(node):
+        if isinstance(node, dict):
+            if node.get("nodeType") == "ForStatement":
+                return node
+            node = list(node.values())
+        if isinstance(node, list):
+            for item in node:
+                found = first_loop(item)
+                if found:
+                    return found
+        return None
+
+    summary = summarize_loop_body(first_loop(ast), {"total": "uint256"})
+    assert [site["kinds"] for site in summary["call_sites"]] == [["transfer"], ["low_level"], ["external"]]

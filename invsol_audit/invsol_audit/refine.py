@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from .auditor import VERDICT_REFUTED, Verdict
 
@@ -101,6 +102,28 @@ def _owner_of_loop(ir: Dict[str, Any], loop_id: str) -> Optional[Dict[str, Any]]
         for loop in fn.get("loops") or []:
             if (loop.get("loop_id") or "") == loop_id:
                 return fn
+    return None
+
+
+def _owner_of(ir: Dict[str, Any], verdict: Verdict) -> Optional[Dict[str, Any]]:
+    """
+    The function a refuted verdict points at.
+
+    A loop verdict names its loop. A postcondition names its function before
+    the "::". A contract invariant names the function that broke it in its
+    counterexample.
+    """
+    fn = _owner_of_loop(ir, verdict.loop_id)
+    if fn is not None:
+        return fn
+    if "::" in (verdict.loop_id or ""):
+        name = verdict.loop_id.split("::")[0]
+    else:
+        name = str((verdict.counterexample or {}).get("function") or "")
+    contract = ir.get("contract") or ir
+    for candidate in contract.get("functions") or []:
+        if name and candidate.get("name") == name and not candidate.get("overridden"):
+            return candidate
     return None
 
 
@@ -372,7 +395,7 @@ def seeds_from_verdicts(
         if verdict.status != VERDICT_REFUTED or not verdict.counterexample:
             continue
 
-        fn = _owner_of_loop(ir, verdict.loop_id)
+        fn = _owner_of(ir, verdict)
         if fn is None:
             continue
 
@@ -425,7 +448,7 @@ def priority_functions(verdicts: Sequence[Verdict], ir: Dict[str, Any]) -> List[
     for verdict in verdicts:
         if verdict.status != VERDICT_REFUTED:
             continue
-        fn = _owner_of_loop(ir, verdict.loop_id)
+        fn = _owner_of(ir, verdict)
         if fn is None:
             continue
         name = fn.get("name") or ""
@@ -433,11 +456,82 @@ def priority_functions(verdicts: Sequence[Verdict], ir: Dict[str, Any]) -> List[
     return [name for name, _ in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
 
 
+IDENTIFIER = re.compile(r"(?<![\w.])([A-Za-z_]\w*)")
+SOURCE_RANGE = re.compile(r"^(\d+):(\d+)")
+BRANCH_AT = re.compile(r"line (\d+): ")
+
+
+def _source_range(src: Any) -> Optional[Tuple[int, int]]:
+    match = SOURCE_RANGE.match(str(src or ""))
+    if not match:
+        return None
+    start = int(match.group(1))
+    return start, start + int(match.group(2))
+
+
+def fuzz_targets(verdicts: Sequence[Verdict], ir: Dict[str, Any], source: bytes = b"") -> Dict[str, Any]:
+    """
+    Program places linked to failed invariants, and the score each function gets.
+
+    Three kinds of place are marked. The function whose invariant failed. The
+    storage fields the failed invariant mentions, which point at every
+    function that writes them. The branches on the failing path, read from
+    the counterexample's path predicates, which point at the function that
+    contains them. A function's feedback score counts how many marked places
+    lead to it, and the next round gives it fuzz runs in proportion.
+    """
+    contract = ir.get("contract") or ir
+    functions = [fn for fn in contract.get("functions") or [] if fn.get("src") and not fn.get("synthetic")]
+    fields_known = {v.get("name") for v in (contract.get("state") or {}).get("variables") or [] if v.get("name")}
+    scores: Dict[str, int] = {}
+    fields: List[str] = []
+    branches: List[str] = []
+
+    def credit(name: str) -> None:
+        if name:
+            scores[name] = scores.get(name, 0) + 1
+
+    line_starts = [0] + [i + 1 for i, byte in enumerate(source or b"") if byte == 10]
+    for verdict in verdicts:
+        if verdict.status != VERDICT_REFUTED:
+            continue
+        owner = _owner_of(ir, verdict)
+        credit((owner or {}).get("name") or "")
+        for name in sorted(set(IDENTIFIER.findall(verdict.invariant or "")) & fields_known):
+            if name not in fields:
+                fields.append(name)
+            for fn in functions:
+                if name in (fn.get("writes") or []):
+                    credit(fn.get("name") or "")
+        predicates = str((verdict.counterexample or {}).get("path_predicates") or "")
+        for item in filter(None, (part.strip() for part in predicates.split(" ; "))):
+            if item not in branches:
+                branches.append(item)
+            line = BRANCH_AT.match(item)
+            if not line or not source:
+                continue
+            number = int(line.group(1))
+            if number > len(line_starts):
+                continue
+            offset = line_starts[number - 1]
+            for fn in functions:
+                span = _source_range(fn.get("src"))
+                if span and span[0] <= offset < span[1]:
+                    credit(fn.get("name") or "")
+    return {"functions": scores, "fields": fields, "branches": branches}
+
+
+def typed_call(fn: Dict[str, Any], args: Sequence[str]) -> Optional[str]:
+    """A call through the contract's own type that never fails the test."""
+    return f"try uut.{fn.get('name')}({', '.join(args)}) {{}} catch {{}}"
+
+
 def render_seed_tests(
     seeds: Sequence[Seed],
     ir: Dict[str, Any],
     *,
     round_index: int = 0,
+    call: Callable[[Dict[str, Any], Sequence[str]], Optional[str]] = typed_call,
 ) -> List[str]:
     """
     Emit directed tests that call each function with the failing arguments.
@@ -446,6 +540,8 @@ def render_seed_tests(
     exactly as the solver reported them. The round number is part of every
     generated name, because a later round adds its tests to a harness that
     already holds the earlier ones and two functions cannot share a name.
+    `call` writes each call statement, so a harness that reaches the
+    contract by address rather than by type can supply its own form.
     """
     contract = ir.get("contract") or ir
     by_name = {fn.get("name"): fn for fn in contract.get("functions") or []}
@@ -476,7 +572,8 @@ def render_seed_tests(
                 usable = False
                 break
 
-        if not usable:
+        statement = call(fn, args) if usable else None
+        if statement is None:
             continue
 
         lines.append("")
@@ -484,8 +581,8 @@ def render_seed_tests(
         lines.append(
             f"    function test_seed_{seed.function}_{round_index}_{index}() public {{"
         )
-        lines.extend(render_shape_calls(seed.shape_calls, round_index, index))
-        lines.append(f"        try uut.{seed.function}({', '.join(args)}) {{}} catch {{}}")
+        lines.extend(render_shape_calls(seed.shape_calls, round_index, index, call, by_name))
+        lines.append(f"        {statement}")
         lines.append("    }")
 
     return lines
@@ -495,6 +592,8 @@ def render_shape_calls(
     calls: Sequence[ShapeCall],
     round_index: int,
     index: int,
+    call: Callable[[Dict[str, Any], Sequence[str]], Optional[str]] = typed_call,
+    functions: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> List[str]:
     """
     Statements that put the contract into the shape the solver described.
@@ -504,11 +603,11 @@ def render_shape_calls(
     happened to leave behind.
     """
     lines: List[str] = []
-    for position, call in enumerate(calls):
-        arguments = list(call.arguments)
+    for position, shape in enumerate(calls):
+        arguments = list(shape.arguments)
 
-        if call.array_argument is not None:
-            slot, element, length = call.array_argument
+        if shape.array_argument is not None:
+            slot, element, length = shape.array_argument
             variable = f"_shape{round_index}_{index}_{position}"
             lines.append(
                 f"        {element}[] memory {variable} = new {element}[]({length});"
@@ -522,13 +621,15 @@ def render_shape_calls(
                 lines.append("        }")
             arguments[slot] = variable
 
-        rendered = ", ".join(arguments)
-        if call.repeat > 1:
-            lines.append(f"        for (uint256 s = 0; s < {call.repeat}; s++) {{")
-            lines.append(f"            try uut.{call.function}({rendered}) {{}} catch {{}}")
+        statement = call((functions or {}).get(shape.function) or {"name": shape.function}, arguments)
+        if statement is None:
+            continue
+        if shape.repeat > 1:
+            lines.append(f"        for (uint256 s = 0; s < {shape.repeat}; s++) {{")
+            lines.append(f"            {statement}")
             lines.append("        }")
         else:
-            lines.append(f"        try uut.{call.function}({rendered}) {{}} catch {{}}")
+            lines.append(f"        {statement}")
 
     return lines
 
@@ -556,6 +657,8 @@ class RoundSummary:
     refuted: int
     new_seeds: int
     priority: List[str] = field(default_factory=list)
+    new_counterexamples: int = 0
+    new_repairs: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -563,31 +666,30 @@ class RoundSummary:
             "checked": self.checked,
             "verified": self.verified,
             "refuted": self.refuted,
+            "new_counterexamples": self.new_counterexamples,
             "new_seeds": self.new_seeds,
+            "new_repairs": self.new_repairs,
             "priority": self.priority,
         }
 
 
 def has_converged(history: Sequence[RoundSummary]) -> bool:
     """
-    Whether another round is worth running.
+    Whether the refinement loop has reached its end.
 
-    Refinement stops when nothing is refuted, when no new seed can be produced,
-    or when a round repeats the previous one's outcome.
+    It ends when every remaining candidate passes the solver, or when the
+    solver finds no new counterexample: no candidate is refuted that was not
+    already refuted in an earlier round, or none of the counterexamples gives
+    calldata that earlier rounds have not already run. A round that rewrote
+    refuted candidates from their counterexamples is followed by one more,
+    so that the rewritten candidates are checked.
     """
     if not history:
         return False
-
     latest = history[-1]
-    if latest.refuted == 0 or latest.new_seeds == 0:
-        return True
-
-    if len(history) >= 2:
-        previous = history[-2]
-        if (latest.refuted, latest.verified) == (previous.refuted, previous.verified):
-            return True
-
-    return False
+    if latest.new_repairs:
+        return False
+    return latest.refuted == 0 or latest.new_counterexamples == 0 or latest.new_seeds == 0
 
 
 def load_verdicts(path: str) -> List[Verdict]:

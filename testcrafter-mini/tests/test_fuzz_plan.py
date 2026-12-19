@@ -269,3 +269,11 @@ def test_a_bound_naming_contract_state_is_replaced_by_the_cap():
     high = {b.name: b.high for b in plan.bounds}
     # grid is contract state and is invisible from the test.
     assert "grid" not in high.get("r", "")
+
+
+def test_a_sender_compared_with_a_literal_address_is_fixed():
+    from testcrafter.synthesis.fuzz_plan import fixed_sender
+
+    fn_ = {"name": "go", "requires": ["0x00000000000000000000000000000000000000Aa == msg.sender"]}
+    assert fixed_sender(fn_, []) == "address(uint160(170))"
+    assert fixed_sender({"name": "go", "requires": ["msg.sender == owner"]}, []) is None

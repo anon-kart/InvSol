@@ -67,8 +67,7 @@ CALL_LINE_RE = re.compile(
     r"""
     ^\s* [├│└]*       # optional tree glyphs
     \s* \[\d+\] \s+   # gas-ish counter in brackets
-    (?P<contract>[A-Za-z0-9_:\[\]\-]+)?   # optional contract hint
-    ::?
+    (?:(?P<contract>[A-Za-z0-9_\[\]\-]+(?:::?[A-Za-z0-9_\[\]\-]+)*?)::?)?   # optional contract hint
     (?P<func>[A-Za-z0-9_]+)               # function name
     \s* \(                                 # opening paren of args
     """,
@@ -101,7 +100,7 @@ HEX32_RE = re.compile(r"0x[0-9a-fA-F]{64}")
 HEX_RE = re.compile(r"0x[0-9a-fA-F]+")
 
 # A very loose matcher to detect outer frames like "MyTest::test_thing("
-OUTER_RE = re.compile(r"([A-Za-z0-9_]+)::([A-Za-z0-9_]+)\(")
+OUTER_RE = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z0-9_]+)::([A-Za-z0-9_]+)\(")
 
 # Heuristic "external-ish" functions (used to increment external_calls_count)
 EXTERNALISH_FUNCS = {
@@ -259,7 +258,9 @@ def parse_foundry_logs(text: str) -> Dict[str, FunctionTraces]:
 
         # Detect/refresh the outer scope if we see a frame header.
         # Count it as another "run" of that outer function.
-        m_outer = OUTER_RE.search(l)
+        if ":" not in l and "emit" not in l.lower():
+            continue
+        m_outer = OUTER_RE.search(l) if "::" in l else None
         if m_outer and not CALL_LINE_RE.search(l):
             outer_fn = f"{m_outer.group(1)}::{m_outer.group(2)}"
             current_outer = outer_fn
@@ -268,7 +269,7 @@ def parse_foundry_logs(text: str) -> Dict[str, FunctionTraces]:
             continue
 
         # Collect call lines (and heuristically treat some as "external-ish")
-        m_call = CALL_LINE_RE.search(l)
+        m_call = CALL_LINE_RE.search(l) if ":" in l else None
         if m_call:
             contract = m_call.group("contract")
             func = m_call.group("func")

@@ -271,6 +271,7 @@ def build(
     version: str = IR_VERSION_DEFAULT,
     function_effects: Optional[Dict[Tuple[str, str], Dict[str, Any]]] = None,
     modifier_requires: Optional[Dict[str, List[str]]] = None,  # NEW: feed modifier-level requires
+    contract_name: Optional[str] = None,
 ) -> Dict[str, Any]:
 
     grouped = _group_loops_and_requires(loops, requires)
@@ -306,6 +307,7 @@ def build(
                 src=f.get("src"),
                 body_src=f.get("body_src"),
                 return_srcs=f.get("return_srcs") or [],
+                unchecked_calls=f.get("unchecked_calls") or [],
                 length_effects=[IRLengthEffect(**d) for d in eff.get("length_effects", [])],
                 storage_aliases=[IRStorageAlias(**d) for d in eff.get("storage_aliases", [])],
                 synthetic=False,  # user-defined
@@ -326,7 +328,7 @@ def build(
     access_deps = _build_access_dependencies(ir_funcs, acl, modifier_requires)
 
     # Synthesize getters for public state vars (requires extractor_state to include 'visibility')
-    contract_name = _guess_contract_name(functions, state, acl)
+    contract_name = contract_name or _guess_contract_name(functions, state, acl)
     existing_names = {f.name for f in ir_funcs if f.contract == contract_name}
     synthesized = _synthesize_public_getters_from_state(
         state_raw=state,

@@ -9,9 +9,10 @@ from .extractor_core import find_by_type
 
 def _has_revert(node: Dict[str, Any]) -> bool:
     """Detect a revert in a subtree: either an explicit RevertStatement or a FunctionCall named 'revert' (custom errors)."""
-    # Explicit revert statement
-    for _ in find_by_type(node, "RevertStatement"):
-        return True
+    # Explicit revert statement, or throw before Solidity 0.5
+    for kind in ("RevertStatement", "Throw"):
+        for _ in find_by_type(node, kind):
+            return True
     # Custom error or bare revert call
     for fc in find_by_type(node, "FunctionCall"):
         expr = fc.get("expression") or {}
@@ -176,10 +177,87 @@ def extract_modifier_requires(norm_ast: Dict[str, Any]) -> Dict[str, List[str]]:
                     args = call.get("arguments") or []
                     if args:
                         conds.append(_render_expr_min(args[0]))
+            for ifs in find_by_type(md, "IfStatement"):
+                guard = _revert_guard(ifs)
+                if guard:
+                    conds.append(guard)
             if not conds:
                 continue
             # store under plain and qualified keys
             out.setdefault(mname, []).extend(conds)
             if cname:
                 out.setdefault(f"{cname}.{mname}", []).extend(conds)
+    return out
+
+
+NEGATED = {"==": "!=", "!=": "==", "<": ">=", ">=": "<", ">": "<=", "<=": ">"}
+
+
+def _revert_guard(ifs: Dict[str, Any]) -> str:
+    """
+    The condition an if statement in a modifier requires.
+
+    if (c) throw; and if (c) revert(); require not c, and
+    if (c) _; else throw; requires c.
+    """
+    cond = ifs.get("condition") or {}
+    if ifs.get("falseBody") and _has_revert(ifs["falseBody"]) and _has_placeholder(ifs.get("trueBody") or {}):
+        return _render_expr_min(cond)
+    if ifs.get("falseBody") or not _has_revert(ifs.get("trueBody") or {}):
+        return ""
+    if cond.get("nodeType") == "UnaryOperation" and cond.get("operator") == "!":
+        return _render_expr_min(cond.get("subExpression"))
+    if cond.get("nodeType") == "BinaryOperation" and cond.get("operator") in NEGATED:
+        left = _render_expr_min(cond.get("leftExpression"))
+        right = _render_expr_min(cond.get("rightExpression"))
+        return f"({left} {NEGATED[cond['operator']]} {right})"
+    return f"!{_render_expr_min(cond)}"
+
+
+def _has_placeholder(node: Dict[str, Any]) -> bool:
+    return any(True for _ in find_by_type(node, "PlaceholderStatement"))
+
+
+def _placeholder_guard(ifs: Dict[str, Any]) -> str:
+    """The condition c of if (c) _; which skips the function body, without reverting, when c fails."""
+    if ifs.get("falseBody") or not _has_placeholder(ifs.get("trueBody") or {}):
+        return ""
+    return _render_expr_min(ifs.get("condition"))
+
+
+def extract_modifier_guards(norm_ast: Dict[str, Any]) -> Dict[str, List[str]]:
+    """
+    Conditions of modifiers written as if (c) _;, by modifier name.
+
+    A call that fails such a check returns normally without running the
+    function body, so these are kept apart from the requires: they mark who
+    the modifier admits, but they are not preconditions of the function.
+    A guard whose else branch reverts is a require and is not listed here.
+    """
+    out: Dict[str, List[str]] = {}
+    for contract in norm_ast.get("contracts", []):
+        for md in find_by_type(contract, "ModifierDefinition"):
+            name = md.get("name") or ""
+            conds = [g for g in (_placeholder_guard(ifs) for ifs in find_by_type(md, "IfStatement")) if g]
+            if name and conds:
+                out.setdefault(name, []).extend(c for c in conds if c not in out.get(name, []))
+    return out
+
+
+def extract_branch_conditions(norm_ast: Dict[str, Any]) -> Dict[str, List[str]]:
+    """
+    Conditions of the if statements in each function body, by function name.
+
+    These are not preconditions, since a function may take either branch,
+    but they show which state a function compares the sender with, as in
+    if (msg.sender == owner) selfdestruct(owner);.
+    """
+    out: Dict[str, List[str]] = {}
+    for contract in norm_ast.get("contracts", []):
+        for fn in find_by_type(contract, "FunctionDefinition"):
+            name = "constructor" if fn.get("isConstructor") or fn.get("kind") == "constructor" else (fn.get("name") or "fallback")
+            for ifs in find_by_type(fn.get("body") or {}, "IfStatement"):
+                cond = _render_expr_min(ifs.get("condition"))
+                if cond and cond not in out.get(name, []):
+                    out.setdefault(name, []).append(cond)
     return out

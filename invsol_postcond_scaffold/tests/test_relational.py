@@ -356,3 +356,66 @@ class TestCounterReset:
             ]
         )
         assert "touched >= 0" in exprs(derive_for_loop(self.LOOP, obs))
+
+
+def _payout_observation(values_per_run):
+    runs = []
+    for values in values_per_run:
+        runs.append({
+            "iterations": [
+                {"index": n + 1, "values": {"i": str(n)}, "elements": {"recipients[i]": v}}
+                for n, v in enumerate(values)
+            ]
+        })
+    return LoopObservation(loop_id="P.distribute#loop0", runs=runs)
+
+
+def test_distinct_elements_give_a_uniqueness_invariant():
+    from invsol_postcond.relational import distinct_relations
+
+    loop = {"bounds": {"index": "i", "upper": "recipients.length"}}
+    found = distinct_relations(loop, _payout_observation([["0xA", "0xB", "0xC"], ["0xD"]]))
+    assert [r.expr for r in found] == [
+        "\\forall j : uint ; \\forall k : uint ; j < k && k < i ==> recipients[j] != recipients[k]"
+    ]
+    assert found[0].scope == "loop" and found[0].origin == "trace" and found[0].support == 3
+
+
+def test_repeated_or_single_elements_give_nothing():
+    from invsol_postcond.relational import distinct_relations
+
+    loop = {"bounds": {"index": "i", "upper": "recipients.length"}}
+    assert distinct_relations(loop, _payout_observation([["0xA", "0xa"]])) == []
+    assert distinct_relations(loop, _payout_observation([["0xA"], ["0xB"]])) == []
+
+
+def test_relations_over_state_changed_by_a_reentrant_call_are_dropped():
+    from invsol_postcond.relational import Relation, call_context_filter
+
+    loop = {"body_summary": {"call_sites": [
+        {"src": "1:2:0", "kinds": ["low_level"], "assigns": []},
+        {"src": "5:2:0", "kinds": ["external"], "assigns": ["total"]},
+    ]}}
+    runs = [{"iterations": [{"index": 1, "values": {}, "calls": {
+        "0": {"before": {"paid": "1", "total": "4"}, "after": {"paid": "2", "total": "4"}},
+        "1": {"before": {"paid": "2", "total": "4"}, "after": {"paid": "2", "total": "9"}},
+    }}]}]
+    relations = [
+        Relation(expr="paid <= cap", scope="loop", origin="trace", support=1),
+        Relation(expr="total >= old(total)", scope="loop", origin="trace", support=1),
+        Relation(expr="i <= n", scope="loop", origin="trace", support=1),
+    ]
+    kept, dropped = call_context_filter(loop, LoopObservation(loop_id="L", runs=runs), relations)
+    assert [r.expr for r in kept] == ["total >= old(total)", "i <= n"]
+    assert [r.expr for r in dropped] == ["paid <= cap"]
+
+
+def test_transfer_with_its_gas_stipend_does_not_trigger_the_filter():
+    from invsol_postcond.relational import Relation, call_context_filter
+
+    loop = {"body_summary": {"call_sites": [{"src": "1:2:0", "kinds": ["transfer"], "assigns": []}]}}
+    runs = [{"iterations": [{"index": 1, "values": {}, "calls": {
+        "0": {"before": {"paid": "1"}, "after": {"paid": "2"}}}}]}]
+    relations = [Relation(expr="paid <= cap", scope="loop", origin="trace", support=1)]
+    kept, dropped = call_context_filter(loop, LoopObservation(loop_id="L", runs=runs), relations)
+    assert [r.expr for r in kept] == ["paid <= cap"] and dropped == []

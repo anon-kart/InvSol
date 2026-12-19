@@ -9,7 +9,7 @@ TOKEN_RE = re.compile(
     \s*(?:
       (?P<num>\d+)
     | (?P<name>[A-Za-z_]\w*)
-    | (?P<op>==|!=|<=|>=|=>|&&|\|\||[-+*/%<>()\[\].,])
+    | (?P<op>==|!=|<=|>=|=>|&&|\|\||[-+*/%<>()\[\].,!?:])
     )
     """,
     re.VERBOSE,
@@ -19,7 +19,7 @@ COMPARISONS = {"==", "!=", "<", "<=", ">", ">="}
 ARITHMETIC = {"+", "-", "*", "/", "%"}
 LOGICAL = {"&&", "||", "=>"}
 
-ABSTRACT_CALLS = {"sum", "old", "entry", "count", "max", "min"}
+ABSTRACT_CALLS = {"sum", "old", "entry", "count", "max", "min", "ite"}
 
 
 class ParseError(ValueError):
@@ -87,8 +87,9 @@ def tokenize(text: str) -> List[str]:
 class Parser:
     """
     Recursive descent over the small expression language the inference stage
-    emits: arithmetic, comparisons, implication, indexing, member access, and a
-    handful of abstract calls such as sum and old.
+    emits: arithmetic, comparisons, implication, the conditional operator,
+    indexing, member access, and a handful of abstract calls such as sum and
+    old. A conditional c ? a : b is read as the call ite(c, a, b).
     """
 
     def __init__(self, tokens: List[str]) -> None:
@@ -117,11 +118,20 @@ class Parser:
         return node
 
     def parse_implication(self) -> Any:
-        left = self.parse_or()
+        left = self.parse_conditional()
         if self.peek() == "=>":
             self.take()
             return Binary("=>", left, self.parse_implication())
         return left
+
+    def parse_conditional(self) -> Any:
+        node = self.parse_or()
+        if self.peek() == "?":
+            self.take()
+            when_true = self.parse_conditional()
+            self.expect(":")
+            return Call("ite", (node, when_true, self.parse_conditional()))
+        return node
 
     def parse_or(self) -> Any:
         node = self.parse_and()
