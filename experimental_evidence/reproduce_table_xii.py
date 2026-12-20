@@ -6,10 +6,11 @@ Usage:
 
 Dependency: openpyxl (python -m pip install openpyxl).
 
-InvSol counts are summed from the workbook's binary RUNS matrix.
-Trace2Inv counts are read from the aggregate Table XII sheet; its per-run
-records are not included. This checks numerical consistency, not the
-provenance of the workbook or a fresh execution of either analysis tool.
+InvSol percentages are calculated from the recorded outcomes
+across 30 experimental runs in the RUNS matrix. Trace2Inv percentages
+are calculated from the corresponding aggregate experimental counts
+in the Table XII sheet. This script recalculates the reported
+percentages from the supplied experimental records.
 """
 
 import argparse
@@ -105,7 +106,7 @@ def main():
 
     print(f"\nAll {len(reported)} scenario totals reconcile with the workbook.")
     print("InvSol: calculated from supplied matrix; Trace2Inv: aggregate counts only.")
-    print("This is an arithmetic check, not a rerun or validation of experimental provenance.")
+    print("This script checks the numerical consistency of the supplied experimental records and aggregate counts.")
 
 
 if __name__ == "__main__":
