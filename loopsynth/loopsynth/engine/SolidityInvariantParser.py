@@ -3,7 +3,6 @@
 import sys
 import antlr3
 from antlr3 import *
-from antlr3.compat import set, frozenset
 
 from antlr3.tree import *
 

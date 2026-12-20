@@ -16,13 +16,13 @@ from solidity_parser_util import (
     extract_require_statements,
     extract_assert_statements,
 )
-from ginpink import *
+from mutation_engine import *
 from terms import decode, drop_shifted, element_terms, encode, instantiate_quantifiers, loop_indices, substitute_globals
 
 # IMPORTANT: This is where the Solidity contracts are read from
 SOLIDITY_CONTRACTS_DIR = os.environ.get(
     "INVSOL_THEORIES_DIR",
-    str(Path.home() / "dynamate-sol" / "theories"),
+    str(Path.home() / "loopsynth" / "theories"),
 ).rstrip("/") + "/"
 EXTENSION = ".sol"          # solidity contracts
 THEORY_INFO_EXT = ".info"   # theory metadata files
@@ -374,7 +374,7 @@ def process_commandsequence(command_sequence, mutator, debug=False):
 
 class _MethodAdapter:
     """
-    Minimal object that looks like SolPinkMethod to SolidityMutator.
+    Minimal object that looks like SolLoopMethod to SolidityMutator.
     This avoids the crash: SolidityMutator expects method.get_ints/get_bools/get_refs.
     """
     def __init__(self, ints=None, bools=None, refs=None):
@@ -434,7 +434,7 @@ def _parse_posts_to_ast(postconditions):
 
 def _best_effort_seed_method(contract_code, function_name):
     """
-    Try to build some seed ints/bools/refs for the mutator using ginpink helpers if present.
+    Try to build some seed ints/bools/refs for the mutator using mutation_engine helpers if present.
     This is best-effort: if helpers are missing or parsing fails, seeds are empty.
     """
     int_seeds = []
@@ -748,8 +748,8 @@ def get_methods_and_theories(contract_names, theory_dir):
         if fname.startswith("T") and fname.endswith(THEORY_INFO_EXT):
             theory_contract_name = fname[: -len(THEORY_INFO_EXT)]  # strip ".info"
             try:
-                # IMPORTANT: your ginpink.read_contract MUST read .info files.
-                # If your read_contract still uses EXTENSION=".sol", fix it in ginpink.py.
+                # IMPORTANT: your mutation_engine.read_contract MUST read .info files.
+                # If your read_contract still uses EXTENSION=".sol", fix it in mutation_engine.py.
                 theory_obj = read_contract(theory_contract_name, theory_dir)
                 _register_theory(theories, theory_contract_name, theory_obj)
                 try:

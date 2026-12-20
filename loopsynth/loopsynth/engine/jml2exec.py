@@ -156,7 +156,7 @@ class SolidityExecutableInvariant(object):
             return False
         try:
             t = self.node.text()
-            # ✅ Improved check to match Dynamate: reject untransformed expressions
+            # ✅ Reject untransformed expressions
             if "\\forall" in t or "\\old" in t or "\\result" in t or "==>" in t:
                 return False
             return "require(" in t or "assert(" in t
@@ -609,8 +609,8 @@ class SolidityExecutableInvariant(object):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Convert Solidity loop invariants to executable form.")
-    parser.add_argument("command", action="store", choices=["exec", "check", "quant", "dynamate"], 
-                        help="convert to executable form (exec), validate (check), introduce quantifiers (quant), or apply Dynamate transformation (dynamate)")
+    parser.add_argument("command", action="store", choices=["exec", "check", "quant", "transform"], 
+                        help="convert to executable form (exec), validate (check), introduce quantifiers (quant), or apply the full transformation (transform)")
     parser.add_argument("-e", dest="show_errors", action="store_true", help="print errors and warnings")
     parser.add_argument("--class", dest="classname", action="store", help="fully qualified class name")
     parser.add_argument("--method", dest="methodname", action="store", help="method name")
@@ -633,7 +633,7 @@ if __name__ == "__main__":
             if invariant.node:
                 print(invariant.node.text())
 
-        elif args.command == "dynamate":
+        elif args.command == "transform":
             if args.classname and args.methodname:
                 method_id = args.classname + "." + args.methodname
                 # 🔹 Check if method uses Integer arrays (for future Solidity optimization)
@@ -647,10 +647,10 @@ if __name__ == "__main__":
                     print("✅ SUCCESS:", invariant.node.text())
 
             else:
-                print("❌ ERROR: 'dynamate' requires both --class and --method arguments")
+                print("❌ ERROR: 'transform' requires both --class and --method arguments")
                 sys.exit(1)
 
-        # 🔹 Improved error handling output (matches Dynamate)
+        # 🔹 Improved error handling output
         if args.show_errors:
             if len(invariant.errors) > 0:
                 print("== Errors: ==")

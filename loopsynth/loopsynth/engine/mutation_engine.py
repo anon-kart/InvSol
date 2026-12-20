@@ -1,3 +1,4 @@
+# Modeled on GIN-DYN, the mutation component of DYNAMATE (Galeotti et al., IEEE TSE 2015).
 import os
 import re
 from SolidityAST import make_binop, make_unop, make_implies  # Assuming utility functions for AST nodes
@@ -33,8 +34,8 @@ def qp(expr):
 
 def read_contract(contract_name, location='.'):
     """
-    Reads and parses a Solidity .info metadata file (theory-style), similar to GIN-DYN's read_class.
-    Returns a SolPinkTheory object directly.
+    Reads and parses a Solidity .info metadata file (theory-style).
+    Returns a SolLoopTheory object directly.
     """
     # ✅ FIX: always read .info, never use EXTENSION here
     filepath = os.path.join(location, contract_name + ".info")
@@ -80,7 +81,7 @@ def read_contract(contract_name, location='.'):
         elif in_bools:
             bool_expressions.append(line)
 
-    return SolPinkTheory(contract_name, int_expressions, bool_expressions, pkg)
+    return SolLoopTheory(contract_name, int_expressions, bool_expressions, pkg)
 
 # 📌 Extract Solidity version and package information
 def extract_package_info(contract_code):
@@ -112,12 +113,12 @@ def is_static_function(node):
 
 def read_methods(contract_name, location='.'):
     """
-    Parses a Solidity-style `.info` file (structured like GIN-DYN) and returns SolPinkMethod objects,
+    Parses a Solidity-style `.info` file and returns SolLoopMethod objects,
     along with their postconditions, invariants, and preconditions.
 
     :param contract_name: Name of the Solidity contract (without extension)
     :param location: Path to the directory containing the `.info` file
-    :return: List of tuples (SolPinkMethod, postconditions, invariants, preconditions)
+    :return: List of tuples (SolLoopMethod, postconditions, invariants, preconditions)
     """
     filepath = os.path.join(location, contract_name + EXTENSION)
     print(f"📄 Trying to read: {filepath}")
@@ -330,7 +331,7 @@ def read_methods(contract_name, location='.'):
         for c in list(m[4].keys()) + [contract_name]:
             classlist.append(read_contract(c, location))
 
-        method_obj = SolPinkMethod(
+        method_obj = SolLoopMethod(
             method_name=m[0],
             contract_name=contract_name,
             intlist=m[2],
@@ -597,9 +598,9 @@ def substitute_all(root_expr_or_node, exprs, n, sub_class_name):
     # (simple way: just use set(result) like you had)
     return list(set(result))
 
-class SolPinkType(object):
+class SolLoopType(object):
     """
-    Solidity equivalent of DynaMate's `PinkType`.
+    Typed pool of integer and boolean expressions for a contract.
     Stores and retrieves integer and boolean expressions grouped by argument count.
     """
 
@@ -796,9 +797,9 @@ class SolPinkType(object):
         return unique
 
 
-class SolPinkTheory(SolPinkType):
+class SolLoopTheory(SolLoopType):
     """
-    Solidity equivalent of DynaMate's `PinkTheory`.
+    Predicates read from a theory file.
     Represents contract-level static analysis.
     """
 
@@ -814,9 +815,9 @@ class SolPinkTheory(SolPinkType):
         super().__init__(contract_name, intlist, boollist, pkg)
         self.static = True  # Mark as a static analysis object
 
-class SolPinkMethod:
+class SolLoopMethod:
     """
-    AST-based version of Solidity's method analyzer, modeled after DynaMate's PinkMethod.
+    AST-based description of a Solidity method.
     Handles method-local expressions, references, and contract-level context.
     """
 
@@ -829,7 +830,7 @@ class SolPinkMethod:
         self.commands = commands if commands else []
         self.arity = 0  # Number of arguments in method
 
-        # Class-level context mapping: contract name → SolPinkType
+        # Class-level context mapping: contract name → SolLoopType
         self.classes = {c.name: c for c in classlist}
         self.enclosing = self.classes.get(contract_name)
 
@@ -921,7 +922,7 @@ class SolPinkMethod:
 
 class SolidityMutator:
     """
-    Solidity equivalent of DynaMate's `CommonMutator`.
+    Generates candidate invariants by mutating postconditions.
     Applies integer and boolean mutations for loop invariant inference.
     """
 

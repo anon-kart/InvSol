@@ -118,20 +118,20 @@ def _results_as_json(results: List[InferenceResult], pretty: bool = True) -> str
 
 
 # ============================================================
-#  Locate the dynamate-sol root folder
+#  Locate the loopsynth root folder
 # ============================================================
-def _resolve_dynamate_root() -> Path:
+def _resolve_loopsynth_root() -> Path:
     """
-    Try to identify the base directory of the dynamate-sol checkout.
+    Try to identify the base directory of the loopsynth checkout.
 
     Priority:
-      1) Environment variable DYNAMATE_SOL_ROOT
-      2) ./dynamate-sol/dynamate-sol
-      3) ./dynamate-sol
-      4) ~/Desktop/InvSol/dynamate-sol/dynamate-sol
-      5) ~/dynamate-sol
+      1) Environment variable LOOPSYNTH_ROOT
+      2) ./loopsynth/loopsynth
+      3) ./loopsynth
+      4) ~/Desktop/InvSol/loopsynth/loopsynth
+      5) ~/loopsynth
     """
-    env = os.environ.get("DYNAMATE_SOL_ROOT")
+    env = os.environ.get("LOOPSYNTH_ROOT")
     if env:
         candidate = Path(env).expanduser().resolve()
         if candidate.exists():
@@ -139,10 +139,10 @@ def _resolve_dynamate_root() -> Path:
 
     cwd = Path.cwd()
     guesses = [
-        cwd / "dynamate-sol" / "dynamate-sol",
-        cwd / "dynamate-sol",
-        Path.home() / "Desktop" / "InvSol" / "dynamate-sol" / "dynamate-sol",
-        Path.home() / "dynamate-sol",
+        cwd / "loopsynth" / "loopsynth",
+        cwd / "loopsynth",
+        Path.home() / "Desktop" / "InvSol" / "loopsynth" / "loopsynth",
+        Path.home() / "loopsynth",
     ]
 
     for g in guesses:
@@ -645,13 +645,13 @@ def run_loopsynth(
     contract_sol_path = Path(contract_sol_path).resolve()
     project_root = Path.cwd().resolve()
 
-    dyn_root = _resolve_dynamate_root()
-    gp_py = dyn_root / "ginpink-sol" / "gp.py"
+    dyn_root = _resolve_loopsynth_root()
+    gp_py = dyn_root / "engine" / "gp.py"
 
     # gp.py reads theories from a fixed directory. Keep it configurable so the
     # pipeline does not depend on one developer's home directory.
     # Default inside the project so a fresh checkout is self-contained. The
-    # override stays for anyone with an existing dynamate-sol tree elsewhere.
+    # override stays for anyone with an existing loopsynth tree elsewhere.
     theories_dir = Path(
         os.environ.get(
             "INVSOL_THEORIES_DIR",

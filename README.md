@@ -18,10 +18,8 @@ pip install -r requirements.txt
 solc-select install 0.8.26
 solc-select use 0.8.26
 
-mkdir -p artifacts/foundry_project && cd artifacts/foundry_project
-forge init --force --no-commit .
-forge install foundry-rs/forge-std
-cd ../..
+mkdir -p artifacts
+forge init --force --no-git artifacts/foundry_project
 ```
 
 ### Daikon (optional)
@@ -101,10 +99,14 @@ done
 | `invsol_ast_analyzer/` | Solidity AST analysis and IR construction |
 | `testcrafter-mini/` | Test generation, instrumentation, trace recovery |
 | `invsol_postcond_scaffold/` | Postcondition inference and state templates |
-| `dynamate-sol/` | Mutation-based loop invariant synthesis |
+| `loopsynth/` | Mutation-based loop invariant synthesis |
 | `invsol_audit/` | SMT encoding, verification, refinement |
 | `foundry2daikon/` | Solidity-to-Daikon translation layer |
 | `bench/` | Benchmark corpus and manifest |
+
+The mutation engine in `loopsynth/` is modeled on GIN-DYN, the mutation component of
+DYNAMATE (Galeotti et al., *Inferring Loop Invariants by Mutation, Dynamic Analysis, and
+Static Checking*, IEEE TSE 41(10), 2015), and reworked for Solidity.
 
 
 ### RQ5: Result Calculation (Table XII)

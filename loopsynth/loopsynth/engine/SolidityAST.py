@@ -286,7 +286,7 @@ class ArrayReference(Expression):
         args_text = ", ".join(arg.text() for arg in self.args)
         return f"{target_text}[{args_text}]"
 
-# === Utility functions for ginpink.py ===
+# === Utility functions for mutation_engine.py ===
 
 def make_binop(op, left, right):
     node = BinaryExpression(op)

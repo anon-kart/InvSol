@@ -30,8 +30,8 @@ outputs/
 # Nested git repositories. Git records these as submodule pointers rather
 # than files, so their contents would not reach a clone anyway.
 artifacts/
-dynamate-sol/dynamate-sol/ginpink-sol/antlr3/
-dynamate-sol/dynamate-sol/ginpink-sol/docs/
+loopsynth/loopsynth/engine/antlr3/
+loopsynth/loopsynth/engine/docs/
 
 # Editor and OS
 .vscode/

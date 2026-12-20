@@ -8,9 +8,9 @@ import smtplib
 import logging
 from email.mime.text import MIMEText
 from nondaemonicpool import NonDaemonicPool
-from ginpink import read_methods, read_contract, SolPinkTheory as PinkTheory
+from mutation_engine import read_methods, read_contract, SolLoopTheory as LoopTheory
 import traceback
-from ginpink import SolidityMutator as CommonMutator
+from mutation_engine import SolidityMutator as CommonMutator
 
 print("📆 fat.py is running!")
 

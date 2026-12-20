@@ -739,7 +739,7 @@ class SolidityFormulasParser(Parser):
     def parse_expr(expr_str):
         """
         Parses a Solidity expression string into an AST node using ANTLR.
-        Equivalent to `parseString` in DynaMate's JML setup.
+        Parses a formula given as a string.
         """
         try:
             input_stream = InputStream(expr_str.strip())

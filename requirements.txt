@@ -10,7 +10,13 @@ solc-select>=1.2
 
 z3-solver>=4.12
 
-antlr_python3_runtime==3.4
+antlr_python3_runtime @ git+https://github.com/antlr/antlr3.git@7bd56e65a5662ddef458dacdf2202189521aef41#subdirectory=runtime/Python3
+solidity-parser==0.1.1
 antlr4-python3-runtime==4.9.3
 
 pytest>=8.0
+
+-e ./invsol_ast_analyzer
+-e ./testcrafter-mini
+-e ./invsol_postcond_scaffold
+-e ./invsol_audit
