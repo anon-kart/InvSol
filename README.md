@@ -119,3 +119,10 @@ execute the following commands:
 python -m pip install openpyxl
 python reproduce_table_xii.py rq5_run_matrix.xlsx
 ```
+
+## Additional Appendix A Case Studies
+
+Case Studies B, C, and D are available with their Solidity
+implementations and accompanying explanations in the
+[Additional Representative Case Studies](case_studies/README.md)
+directory.
