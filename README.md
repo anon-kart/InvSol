@@ -109,18 +109,17 @@ DYNAMATE (Galeotti et al., *Inferring Loop Invariants by Mutation, Dynamic Analy
 Static Checking*, IEEE TSE 41(10), 2015), and reworked for Solidity.
 
 
-### RQ5: Result Calculation (Table XII)
+### RQ5: InvSol Result Calculation (Table XII)
 
-The workbook `rq5_run_matrix.xlsx` contains the property-wise
-InvSol run matrix and aggregate Trace2Inv detection counts.
+The workbook `experimental_evidence/RQ5_Plain_Property_List.xlsx`
+contains the labelled properties and InvSol detection counts
+across 30 evaluations.
 
-To reproduce the percentage calculations reported in Table XII,
-execute the following commands:
+To reproduce the InvSol percentages reported in Table XII, run:
 
-```bash
-python -m pip install openpyxl
-python reproduce_table_xii.py rq5_run_matrix.xlsx
-```
+    python -m pip install openpyxl
+    python experimental_evidence/reproduce_rq5_invsol.py
+
 
 ## Additional Appendix A Case Studies
 

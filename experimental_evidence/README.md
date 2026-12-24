@@ -5,10 +5,18 @@ experimental evaluation of InvSol.
 
 ## RQ5: Custom Business Logic
 
-The provided dataset contains collected smart contracts
-and their reference property labels. The selected-contract
-list identifies the 44 contracts used in the comparative
-study with Trace2Inv.
+The selected-contract list identifies the 44 contracts
+used in the comparative study.
+
+The updated `RQ5_Plain_Property_List.xlsx` contains
+the scenario-specific reference properties and recorded
+InvSol detection and miss counts across 30 evaluations.
+The script `reproduce_rq5_invsol.py` calculates the
+corresponding InvSol percentages for all 15 scenarios.
+
+This workbook supersedes the earlier InvSol result records.
+The script reproduces the InvSol column of Table XII.
+
 
 ## Ablation Study
 
