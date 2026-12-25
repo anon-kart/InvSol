@@ -1,8 +1,7 @@
 # Additional Representative Case Studies
 
 Case Study A is presented in Appendix A of the revised manuscript.
-Case Studies B, C and D are given here. Their descriptions correct
-and replace those in the appendix of the first submission.
+Case Studies B, C and D are given here. The descriptions of these case studies have been refined to clarify the verification outcomes and the corresponding analysis capabilities of InvSol.
 
 The verdicts for Case Studies B, C and D can be reproduced from the
 repository root, after installing InvSol, with:
