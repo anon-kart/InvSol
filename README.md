@@ -123,7 +123,10 @@ To reproduce the InvSol percentages reported in Table XII, run:
 
 ## Additional Appendix A Case Studies
 
-Case Studies B, C, and D are available with their Solidity
-implementations and accompanying explanations in the
-[Additional Representative Case Studies](case_studies/README.md)
-directory.
+Case Studies B, C and D are described in
+[Additional Representative Case Studies](case_studies/README.md).
+Their verdicts can be reproduced with:
+
+```bash
+python case_studies/check_cases.py
+```
